@@ -1,0 +1,113 @@
+# mumble
+
+A press-to-talk speech-to-text harness for macOS. Replacement for
+[`handy`](https://github.com/nymann/handy) — same core (Parakeet V3
+via `transcribe-rs`, mic via `cpal`, synthetic typing without
+clipboard) but built as a thin ports-and-adapters core so future
+versions can layer:
+
+- project-aware vocabulary and context (per active app / project)
+- "scratch that" / self-correction cleanup
+- speech-quality metrics (pauses, fillers, retries) for self-training
+- prompt-rewrite mode
+
+V1 ships only the no-op post-processor. Everything else is a real
+adapter.
+
+## Architecture
+
+Ports (`src/ports.rs`):
+
+| Port | V1 adapter |
+|---|---|
+| `HotkeySource` | `RdevPressToTalk` (or `FifoHotkey` in debug mode) |
+| `AudioSource` | `CpalDefaultMic` |
+| `Transcriber` | `ParakeetTranscriber` (transcribe-rs, ONNX Int8) |
+| `PostProcessor` | `NoOpPostProcessor` |
+| `ActiveContextProvider` | `NsWorkspaceContext` |
+| `TextInserter` | `EnigoTyper` |
+
+Wiring lives in `src/main.rs`. The orchestrator
+(`src/orchestrator.rs`) is a single press-to-talk loop.
+
+## Running
+
+1. **Parakeet V3 model** on disk. Defaults to the copy `handy`
+   downloads at
+   `~/Library/Application Support/com.pais.handy/models/parakeet-tdt-0.6b-v3-int8`.
+   Override with `MUMBLE_MODEL_DIR`.
+2. **macOS permissions.** mumble itself needs two TCC grants, on the
+   built binary (`target/release/mumble`):
+   - **Input Monitoring** — for the rdev global hotkey listener.
+   - **Accessibility** — for enigo synthetic typing.
+   - **Microphone** — prompted on first run.
+
+   Add the binary explicitly under
+   System Settings → Privacy & Security → {Input Monitoring,
+   Accessibility}. Grants on the parent terminal alone are not
+   enough for `mumble`.
+3. **Codesigning.** macOS pins TCC grants to a binary's *designated
+   requirement*. The default ad-hoc signature uses the cdhash, which
+   changes every build — so every `cargo build` would invalidate the
+   grant. To avoid this, every `cargo run` re-signs the binary with
+   a stable self-signed cert (`mumble-dev`) via the cargo runner
+   wired up in `.cargo/config.toml`. Create the cert once:
+
+   ```sh
+   ./scripts/setup-codesign.sh
+   ```
+
+   This generates a self-signed `mumble-dev` code-signing identity
+   and adds user-domain code-signing trust for it. Once that's done,
+   add the binary to Input Monitoring / Accessibility and the grant
+   sticks across rebuilds.
+
+```sh
+cargo run --release
+```
+
+The default trigger is the **Hyperkey** (Caps Lock remapped to F19
+by tools like [Hyperkey.app](https://hyperkey.app) or Karabiner —
+macOS keycode 80, surfaces as `Key::Unknown(80)` in rdev). Hold it
+to record, release to transcribe and type into the focused field.
+
+To change the hotkey, edit `TRIGGER` and `REQUIRED_MODS` in
+`src/main.rs`.
+
+### Debug / headless trigger
+
+When you don't want to go through the hotkey path (e.g. testing the
+audio→transcribe→insert pipeline in isolation), set `MUMBLE_FIFO` to
+a path and write `press` / `release` lines to it:
+
+```sh
+MUMBLE_FIFO=/tmp/mumble.fifo cargo run --release
+# in another shell:
+echo press   > /tmp/mumble.fifo   # speak now
+echo release > /tmp/mumble.fifo   # transcribe + insert
+```
+
+## Not yet built (each is one new adapter)
+
+- **Self-correction cleanup** — replace `NoOpPostProcessor` with
+  an adapter that detects "scratch that", "I didn't mean that",
+  "no wait", etc. and rewrites the transcript.
+- **Project context** — replace `NsWorkspaceContext` with one
+  that derives a project profile from the frontmost window's
+  cwd (e.g., reading a `.mumble.toml` in the project root), and
+  pass that profile into `PostProcessor::process`.
+- **Speech-quality metrics** — add a `MetricsSink` port; surface
+  per-segment timestamps from Parakeet to compute pause ratio,
+  filler density, restart count over time.
+- **Prompt-rewrite mode** — add a mode selector on the
+  orchestrator (e.g., a second hotkey). In rewrite mode, the
+  `PostProcessor` calls an LLM with the project context to turn
+  spoken input into a polished prompt before insertion.
+
+## Why Rust and not Swift / Python
+
+`transcribe-rs` already exposes Parakeet V3 with a clean Rust
+API. cpal handles the mic, rdev handles the global hotkey, enigo
+wraps `CGEventKeyboardSetUnicodeString` for clipboard-free
+typing, and `objc2-app-kit` reaches NSWorkspace for the
+frontmost app. Nothing about V1 needs a UI framework.

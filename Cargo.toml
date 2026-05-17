@@ -1,0 +1,29 @@
+[package]
+name = "mumble"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+crossbeam-channel = "0.5"
+
+cpal = "0.15"
+rubato = "0.15"
+
+transcribe-rs = { version = "0.3.8", features = ["onnx"] }
+
+rdev = "0.5"
+enigo = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
+objc2-app-kit = { version = "0.2", features = ["NSWorkspace", "NSRunningApplication"] }
+objc2-foundation = { version = "0.2", features = ["NSString"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
