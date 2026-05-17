@@ -3,28 +3,36 @@ mod orchestrator;
 mod ports;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::thread;
 
 use anyhow::{Context, Result};
-use rdev::Key;
+use global_hotkey::hotkey::{Code, Modifiers};
+use tracing::error;
 use tracing_subscriber::EnvFilter;
 
 use crate::adapters::{
     audio_cpal::CpalDefaultMic,
     hotkey_fifo::FifoHotkey,
-    hotkey_rdev::{ModRole, RdevPressToTalk},
+    hotkey_global::GlobalHotkey,
+    indicator_audio::{AudioCueIndicator, SoundConfig},
+    indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
     post_noop::NoOpPostProcessor,
     transcribe_parakeet::ParakeetTranscriber,
 };
 use crate::orchestrator::Orchestrator;
-use crate::ports::{ActiveContextProvider, HotkeySource};
+use crate::ports::{ActiveContextProvider, HotkeySource, RecordingIndicator};
 
-/// Push-to-talk: hold the "hyper" key (Caps Lock remapped to F19 by
-/// CAPS/Hyperkey-style tools), release to transcribe. macOS keycode 80
-/// is `kVK_F19`; rdev 0.5.x only exposes F1–F12, so F19 surfaces as
-/// `Key::Unknown(80)`.
-const TRIGGER: Key = Key::Unknown(80);
-const REQUIRED_MODS: &[ModRole] = &[];
+/// Push-to-talk: Hyper (⌃⌥⇧⌘, emitted by the CAPS helper when Caps
+/// Lock is held) + J. Registered via Carbon's `RegisterEventHotKey`.
+///
+/// Q used to be the trigger but conflicts with macOS's `⌃⌘Q` "Lock
+/// Screen" Symbolic Hotkey: those are dispatched before Carbon
+/// hotkeys, so any ⌃⌘ chord containing Q locks the screen. `⌃⌘J`
+/// isn't a system shortcut, so `Hyper+J` reaches us cleanly.
+const TRIGGER_KEY: Code = Code::KeyJ;
 
 /// Reuse the Parakeet V3 bundle that `handy` already downloaded.
 /// Override with `MUMBLE_MODEL_DIR` if you want a different copy.
@@ -38,6 +46,13 @@ fn main() -> Result<()> {
 
     let model_dir = resolve_model_dir()?;
 
+    // Shared recording-state flag: the orchestrator flips it, the menu
+    // bar polls it.
+    let recording_state = Arc::new(AtomicBool::new(false));
+    // Shared sound selection: the orchestrator reads it (for cues), the
+    // menu writes it (when the user picks a different sound).
+    let sound_config = Arc::new(SoundConfig::default());
+
     let orch = Orchestrator {
         hotkey: build_hotkey()?,
         audio: Box::new(CpalDefaultMic::new()?),
@@ -45,15 +60,70 @@ fn main() -> Result<()> {
         post: Box::new(NoOpPostProcessor),
         context: active_context_provider(),
         inserter: Box::new(EnigoTyper::new()?),
+        indicator: build_indicator(recording_state.clone(), sound_config.clone()),
     };
-    orch.run()
+
+    // The orchestrator runs on a worker thread so the main thread is
+    // free for AppKit's run loop (required for the menu-bar status item).
+    thread::Builder::new()
+        .name("mumble-orchestrator".into())
+        .spawn(move || {
+            if let Err(err) = orch.run() {
+                error!(?err, "orchestrator exited");
+                std::process::exit(1);
+            }
+        })?;
+
+    run_main_event_loop(recording_state, sound_config)
 }
 
 fn build_hotkey() -> Result<Box<dyn HotkeySource>> {
     if let Ok(path) = std::env::var("MUMBLE_FIFO") {
         return Ok(Box::new(FifoHotkey::new(path)?));
     }
-    Ok(Box::new(RdevPressToTalk::new(REQUIRED_MODS, TRIGGER)?))
+    let mods = Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT | Modifiers::META;
+    Ok(Box::new(GlobalHotkey::new(mods, TRIGGER_KEY)?))
+}
+
+#[cfg(target_os = "macos")]
+fn build_indicator(
+    state: Arc<AtomicBool>,
+    sound_config: Arc<SoundConfig>,
+) -> Box<dyn RecordingIndicator> {
+    use crate::adapters::indicator_menubar::MenuBarIndicator;
+    Box::new(CompositeIndicator::new(vec![
+        Box::new(AudioCueIndicator::new(sound_config)),
+        Box::new(MenuBarIndicator::new(state)),
+    ]))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn build_indicator(
+    _state: Arc<AtomicBool>,
+    sound_config: Arc<SoundConfig>,
+) -> Box<dyn RecordingIndicator> {
+    Box::new(CompositeIndicator::new(vec![Box::new(
+        AudioCueIndicator::new(sound_config),
+    )]))
+}
+
+#[cfg(target_os = "macos")]
+fn run_main_event_loop(state: Arc<AtomicBool>, sound_config: Arc<SoundConfig>) -> Result<()> {
+    use crate::adapters::indicator_menubar::MenuBar;
+    use objc2_foundation::MainThreadMarker;
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| anyhow::anyhow!("must be called from the main thread"))?;
+    let menu_bar = MenuBar::install(state, sound_config, mtm)?;
+    menu_bar.run();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_main_event_loop(_state: Arc<AtomicBool>, _sound_config: Arc<SoundConfig>) -> Result<()> {
+    // No menu bar on non-macOS; just park forever so the worker thread
+    // keeps running.
+    loop {
+        std::thread::park();
+    }
 }
 
 fn resolve_model_dir() -> Result<PathBuf> {

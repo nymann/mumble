@@ -16,13 +16,28 @@ rubato = "0.15"
 
 transcribe-rs = { version = "0.3.8", features = ["onnx"] }
 
-rdev = "0.5"
 enigo = "0.3"
+global-hotkey = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
-objc2-app-kit = { version = "0.2", features = ["NSWorkspace", "NSRunningApplication"] }
-objc2-foundation = { version = "0.2", features = ["NSString"] }
+objc2-app-kit = { version = "0.2", features = [
+    "NSWorkspace",
+    "NSRunningApplication",
+    "NSApplication",
+    "NSResponder",
+    "NSEvent",
+    "NSStatusBar",
+    "NSStatusItem",
+    "NSStatusBarButton",
+    "NSButton",
+    "NSControl",
+    "NSView",
+    "NSMenu",
+    "NSMenuItem",
+    "NSCell",
+] }
+objc2-foundation = { version = "0.2", features = ["NSString", "NSDate", "NSRunLoop", "NSThread", "NSTimer"] }
 
 [profile.release]
 lto = "thin"

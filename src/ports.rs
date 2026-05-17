@@ -39,17 +39,17 @@ pub enum HotkeyEvent {
 /// Push-to-talk hotkey source. Implementations spawn whatever
 /// background machinery they need and expose events as a channel.
 ///
-/// None of these port traits require `Send`: the orchestrator drives
-/// every adapter from a single thread. Adapters that need their own
-/// threads (e.g. rdev) spawn them internally and communicate via
-/// channels.
-pub trait HotkeySource {
+/// The orchestrator runs on a single worker thread (so the main thread
+/// can host the menu-bar run loop), which is why these traits are
+/// `Send`. Adapters that need their own threads (e.g. rdev) still
+/// spawn them internally and communicate via channels.
+pub trait HotkeySource: Send {
     fn events(&self) -> Receiver<HotkeyEvent>;
 }
 
 /// Microphone capture. `start` returns a handle that, when stopped,
 /// yields the accumulated samples.
-pub trait AudioSource {
+pub trait AudioSource: Send {
     fn start(&self) -> Result<Box<dyn Recording>>;
 }
 
@@ -59,25 +59,33 @@ pub trait Recording {
 
 /// Speech-to-text. Implementations are expected to handle resampling
 /// to whatever rate their model wants.
-pub trait Transcriber {
+pub trait Transcriber: Send {
     fn transcribe(&mut self, audio: &AudioFrame) -> Result<Transcript>;
 }
 
 /// Post-processing hook. V1 ships a no-op adapter; future adapters
 /// will handle "scratch that" cleanup, project-vocab fixups, and
 /// prompt rewriting using `ctx`.
-pub trait PostProcessor {
+pub trait PostProcessor: Send {
     fn process(&mut self, transcript: Transcript, ctx: &ActiveContext) -> Result<String>;
 }
 
 /// Active foreground app / window. Used to choose which post-processor
 /// profile to apply later. V1 just logs it.
-pub trait ActiveContextProvider {
+pub trait ActiveContextProvider: Send {
     fn current(&self) -> Result<ActiveContext>;
 }
 
 /// Inserts text at the current cursor in the focused window.
 /// Must not use the clipboard.
-pub trait TextInserter {
+pub trait TextInserter: Send {
     fn insert(&mut self, text: &str) -> Result<()>;
+}
+
+/// Visual/audio feedback while recording. `start` fires when capture
+/// begins, `stop` when it ends. Implementations must be cheap and
+/// non-blocking — they are called from the hot path of the orchestrator.
+pub trait RecordingIndicator: Send {
+    fn start(&self);
+    fn stop(&self);
 }

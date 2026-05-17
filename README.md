@@ -20,12 +20,13 @@ Ports (`src/ports.rs`):
 
 | Port | V1 adapter |
 |---|---|
-| `HotkeySource` | `RdevPressToTalk` (or `FifoHotkey` in debug mode) |
+| `HotkeySource` | `GlobalHotkey` (Carbon `RegisterEventHotKey`; `FifoHotkey` in debug mode) |
 | `AudioSource` | `CpalDefaultMic` |
 | `Transcriber` | `ParakeetTranscriber` (transcribe-rs, ONNX Int8) |
 | `PostProcessor` | `NoOpPostProcessor` |
 | `ActiveContextProvider` | `NsWorkspaceContext` |
 | `TextInserter` | `EnigoTyper` |
+| `RecordingIndicator` | `CompositeIndicator` of `AudioCueIndicator` + `MenuBarIndicator` |
 
 Wiring lives in `src/main.rs`. The orchestrator
 (`src/orchestrator.rs`) is a single press-to-talk loop.
@@ -36,16 +37,16 @@ Wiring lives in `src/main.rs`. The orchestrator
    downloads at
    `~/Library/Application Support/com.pais.handy/models/parakeet-tdt-0.6b-v3-int8`.
    Override with `MUMBLE_MODEL_DIR`.
-2. **macOS permissions.** mumble itself needs two TCC grants, on the
+2. **macOS permissions.** mumble itself needs TCC grants on the
    built binary (`target/release/mumble`):
-   - **Input Monitoring** — for the rdev global hotkey listener.
    - **Accessibility** — for enigo synthetic typing.
    - **Microphone** — prompted on first run.
 
-   Add the binary explicitly under
-   System Settings → Privacy & Security → {Input Monitoring,
-   Accessibility}. Grants on the parent terminal alone are not
-   enough for `mumble`.
+   Add the binary explicitly under System Settings → Privacy &
+   Security → Accessibility. Grants on the parent terminal alone
+   are not enough for `mumble`. (Input Monitoring is no longer
+   needed: the hotkey now uses Carbon `RegisterEventHotKey`, not
+   a CGEventTap.)
 3. **Codesigning.** macOS pins TCC grants to a binary's *designated
    requirement*. The default ad-hoc signature uses the cdhash, which
    changes every build — so every `cargo build` would invalidate the
@@ -59,20 +60,24 @@ Wiring lives in `src/main.rs`. The orchestrator
 
    This generates a self-signed `mumble-dev` code-signing identity
    and adds user-domain code-signing trust for it. Once that's done,
-   add the binary to Input Monitoring / Accessibility and the grant
-   sticks across rebuilds.
+   add the binary to Accessibility and the grant sticks across
+   rebuilds.
 
 ```sh
 cargo run --release
 ```
 
-The default trigger is the **Hyperkey** (Caps Lock remapped to F19
-by tools like [Hyperkey.app](https://hyperkey.app) or Karabiner —
-macOS keycode 80, surfaces as `Key::Unknown(80)` in rdev). Hold it
-to record, release to transcribe and type into the focused field.
+The default trigger is **Hyper + J** — hold Caps Lock (remapped to
+emit ⌃⌥⇧⌘ by a Hyperkey-style tool like [caps](https://github.com/nymann/caps))
+then press J. Release J to transcribe and type into the focused
+field. The hotkey is registered via Carbon's `RegisterEventHotKey`.
 
-To change the hotkey, edit `TRIGGER` and `REQUIRED_MODS` in
-`src/main.rs`.
+(Q was the original choice, but macOS dispatches its `⌃⌘Q` "Lock
+Screen" Symbolic Hotkey before any Carbon hotkey, so any chord
+containing `⌃⌘Q` — including Hyper+Q — locks the screen.)
+
+To change the hotkey, edit `TRIGGER_KEY` and the modifier set in
+`build_hotkey` in `src/main.rs`.
 
 ### Debug / headless trigger
 

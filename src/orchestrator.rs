@@ -2,8 +2,8 @@ use anyhow::Result;
 use tracing::{info, warn};
 
 use crate::ports::{
-    ActiveContextProvider, AudioSource, HotkeyEvent, HotkeySource, PostProcessor, TextInserter,
-    Transcriber,
+    ActiveContextProvider, AudioSource, HotkeyEvent, HotkeySource, PostProcessor,
+    RecordingIndicator, TextInserter, Transcriber,
 };
 
 pub struct Orchestrator {
@@ -13,6 +13,7 @@ pub struct Orchestrator {
     pub post: Box<dyn PostProcessor>,
     pub context: Box<dyn ActiveContextProvider>,
     pub inserter: Box<dyn TextInserter>,
+    pub indicator: Box<dyn RecordingIndicator>,
 }
 
 impl Orchestrator {
@@ -30,6 +31,7 @@ impl Orchestrator {
                             continue;
                         }
                     };
+                    self.indicator.start();
                     info!("recording");
 
                     // Block until released. Ignore any further Pressed events
@@ -44,10 +46,12 @@ impl Orchestrator {
                     let frame = match recording.stop() {
                         Ok(f) => f,
                         Err(err) => {
+                            self.indicator.stop();
                             warn!(?err, "failed to stop recording");
                             continue;
                         }
                     };
+                    self.indicator.stop();
                     info!(
                         samples = frame.samples.len(),
                         sample_rate = frame.sample_rate,
