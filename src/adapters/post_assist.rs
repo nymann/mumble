@@ -26,7 +26,7 @@ const TOP_P: f32 = 0.8;
 const TOP_K: u32 = 20;
 const PRESENCE_PENALTY: f32 = 1.5;
 
-const SYSTEM_PROMPT_BASE: &str = "You are an assistant. The user has dictated a request. Generate the requested content directly. You have access to tools — call them when they would let you give a better answer (e.g. for current weather, current local time, fetching a web page, reading a file, or reading the clipboard). When you have enough information, output only the requested content — no preamble, no explanation, no markdown formatting, no quotes around it.";
+const SYSTEM_PROMPT_BASE: &str = "You are an assistant. The user has dictated a request. Generate the requested content directly. You have access to tools — call them when they would let you give a better answer (e.g. for current weather, current local time, fetching a web page, reading a file, or reading the clipboard). When the user refers to 'this', 'the clipboard', 'the text', 'the article', or otherwise mentions content without providing it, call `get_clipboard` to fetch the content, then perform the requested operation on it. When you have enough information, output only the requested content — no preamble, no explanation, no markdown formatting, no quotes around it.";
 
 // Few-shot anchors. Without them Qwen3.5-4B in non-thinking mode often
 // wraps the response in quotes or adds a "Sure, here's..." preamble.
@@ -42,6 +42,21 @@ const FEW_SHOT: &[(&str, &str)] = &[
     (
         "what's the capital of denmark",
         "Copenhagen",
+    ),
+    // Clipboard-aware patterns. The placeholder bracketed text teaches the
+    // shape (one-line answer, no preamble) — actual content arrives via the
+    // get_clipboard tool round-trip.
+    (
+        "summarize this",
+        "[Summary of the clipboard content goes here.]",
+    ),
+    (
+        "translate the clipboard to Danish",
+        "[Danish translation of the clipboard content goes here.]",
+    ),
+    (
+        "rewrite this to be more concise",
+        "[Concise rewrite of the clipboard content goes here.]",
     ),
 ];
 

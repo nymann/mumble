@@ -86,7 +86,10 @@ fn resolve_overrides(project: Option<&ProjectProfile>) -> ResolvedOverrides {
 /// user-applied correction.
 struct PendingSample {
     audio_wav_path: PathBuf,
-    transcription: String,
+    /// Parakeet's raw output, before any post-processing.
+    raw_transcription: String,
+    /// What mumble actually typed at the cursor (post-polish/rewrite).
+    inserted_text: String,
     baseline_text: Option<String>,
     context: ActiveContext,
     timestamp: SystemTime,
@@ -180,6 +183,10 @@ impl Orchestrator {
                             continue;
                         }
                     };
+                    // Log the raw ASR output before the post-processor
+                    // consumes it. Together with the later `inserting` log
+                    // this brackets the polish step so diffs are visible.
+                    info!(raw = %transcript.text, "transcribed");
 
                     // Compute metrics before transcript is consumed by the
                     // post-processor. Best-effort; never blocks the path.
@@ -216,6 +223,9 @@ impl Orchestrator {
         frame: crate::ports::AudioFrame,
         pending: &mut Option<PendingSample>,
     ) {
+        // Capture the raw ASR output before post-processing consumes the
+        // transcript; we want all three text layers in the training log.
+        let raw_transcription = transcript.text.clone();
         let text = match self.post_polish.process(transcript, &ctx) {
             Ok(t) => t,
             Err(err) => {
@@ -252,7 +262,8 @@ impl Orchestrator {
                 Ok(audio_wav_path) => {
                     *pending = Some(PendingSample {
                         audio_wav_path,
-                        transcription: text,
+                        raw_transcription,
+                        inserted_text: text,
                         baseline_text,
                         context: ctx,
                         timestamp,
@@ -305,17 +316,18 @@ impl Orchestrator {
 
     fn finalize_sample(&self, p: PendingSample) {
         let current = self.text_reader.read().ok().flatten();
-        // If AX gave us nothing now, fall back to the baseline so we
-        // still log something useful (final_text == transcription).
+        // If AX gave us nothing now, fall back to whatever we inserted so
+        // we still log something useful (final_text == inserted_text).
         let final_text = match (&current, &p.baseline_text) {
             (Some(cur), _) => cur.clone(),
-            (None, _) => p.transcription.clone(),
+            (None, _) => p.inserted_text.clone(),
         };
         if let Some(log) = self.training.as_ref()
             && let Err(err) = log.append(
                 p.timestamp,
                 &p.audio_wav_path,
-                &p.transcription,
+                &p.raw_transcription,
+                &p.inserted_text,
                 &final_text,
                 &p.context,
             )

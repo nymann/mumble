@@ -185,6 +185,22 @@ the press wasn't silent.
 The existing Hyper + J behavior (polish / rewrite) is unchanged — the
 two hotkeys are independent.
 
+#### Clipboard-aware assistant
+
+The assistant can operate on whatever's on your clipboard via the
+`get_clipboard` tool, so you can hand it content without dictating
+it. Copy the source, then dictate a request that refers to it:
+
+- copy a paragraph, then **Hyper + K** "summarize this"
+- copy an email draft, then **Hyper + K** "rewrite this more formally"
+- copy a snippet of English, then **Hyper + K** "translate the
+  clipboard to French"
+
+The model recognizes phrases like "this", "the clipboard", "the
+text", or "the article" as a cue to fetch the clipboard, then runs
+the requested operation on the fetched content. The reply is
+inserted at the cursor like any other assistant response.
+
 ### Project context
 
 mumble looks for a `.mumble.toml` in the frontmost app's working
