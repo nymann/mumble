@@ -216,8 +216,10 @@ fn assistant_tool_call_message(content: &str, calls: &[ToolCall]) -> Value {
 /// Compose the runtime system prompt: the static instruction plus a
 /// freshly-built context line (today's UTC date + active app/project)
 /// so the model can ground time-sensitive requests in the current day.
-/// Location comes from `$MUMBLE_LOCATION` if set; used by the model as
-/// the default for weather/time tools when the user doesn't name one.
+/// Timezone is auto-detected from `/etc/localtime` (no permission needed).
+/// Location defaults to the timezone's implied city ("Europe/Copenhagen"
+/// → "Copenhagen, Europe"); `$MUMBLE_LOCATION` overrides if the user
+/// wants something more specific.
 fn build_system_prompt(now: SystemTime, ctx: &ActiveContext) -> String {
     let date = ymd(now);
     let app = ctx.bundle_id.as_deref().unwrap_or("unknown");
@@ -226,10 +228,33 @@ fn build_system_prompt(now: SystemTime, ctx: &ActiveContext) -> String {
         .as_ref()
         .and_then(|p| p.name.as_deref())
         .unwrap_or("none");
-    let location = std::env::var("MUMBLE_LOCATION").unwrap_or_else(|_| "unknown".into());
+    let timezone = system_timezone().unwrap_or_else(|| "UTC".into());
+    let location = std::env::var("MUMBLE_LOCATION")
+        .ok()
+        .or_else(|| location_from_timezone(&timezone))
+        .unwrap_or_else(|| "unknown".into());
     format!(
-        "{SYSTEM_PROMPT_BASE}\nToday is {date}. Active app: {app}. Project: {project}. User location: {location}."
+        "{SYSTEM_PROMPT_BASE}\nToday is {date}. Active app: {app}. Project: {project}. User location: {location}. Timezone: {timezone}."
     )
+}
+
+/// Read the system timezone from the `/etc/localtime` symlink target,
+/// stripping the zoneinfo prefix. Returns `None` if the symlink can't
+/// be read or the path doesn't match the expected shape.
+fn system_timezone() -> Option<String> {
+    let path = std::fs::read_link("/etc/localtime").ok()?;
+    let s = path.to_string_lossy();
+    let idx = s.find("/zoneinfo/")?;
+    Some(s[idx + "/zoneinfo/".len()..].to_string())
+}
+
+/// Best-effort city guess from an IANA timezone: "Europe/Copenhagen"
+/// → "Copenhagen, Europe". Returns `None` for region-less zones like
+/// "UTC" so the caller can fall back to a more useful default.
+fn location_from_timezone(tz: &str) -> Option<String> {
+    let (region, city) = tz.split_once('/')?;
+    let city = city.replace('_', " ");
+    Some(format!("{city}, {region}"))
 }
 
 fn build_request<'a>(
