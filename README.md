@@ -24,7 +24,7 @@ Ports (`src/ports.rs`):
 | `AudioSource` | `CpalDefaultMic` |
 | `Transcriber` | `ParakeetTranscriber` (transcribe-rs, ONNX Int8) |
 | `PostProcessor` | `NoOpPostProcessor` |
-| `ActiveContextProvider` | `NsWorkspaceContext` |
+| `ActiveContextProvider` | `ProjectAwareContext` (wraps `NsWorkspaceContext`) |
 | `TextInserter` | `EnigoTyper` |
 | `RecordingIndicator` | `CompositeIndicator` of `AudioCueIndicator` + `MenuBarIndicator` |
 
@@ -98,6 +98,36 @@ Rewrite mode requires `ANTHROPIC_API_KEY` to be set. If the key is
 missing or the API call fails, mumble logs a warning and inserts the
 original transcript — you're never blocked.
 
+### Project context
+
+mumble looks for a `.mumble.toml` in the frontmost app's working
+directory (and walks upward to find one), and attaches the parsed
+profile to the `ActiveContext` handed to the post-processor.
+
+Working-dir resolution is best-effort, tried in this order:
+
+1. The focused app's AX `kAXDocumentAttribute` — works for editors
+   like Xcode and TextEdit that expose a `file://` URL for the
+   current document.
+2. `libproc` `PROC_PIDVNODEPATHINFO` on the frontmost app's PID —
+   gives the process's cwd. Works for terminals (Ghostty, Terminal,
+   iTerm) and most CLI-launched apps.
+3. Otherwise: no project, `ctx.project = None`.
+
+Schema:
+
+```toml
+name = "mumble"
+# Words/phrases to bias the transcript toward (post-processor may use later).
+vocabulary = ["rdev", "objc2", "Parakeet", "Carbon"]
+# Per-project system-prompt addendum for the Anthropic rewrite adapter.
+rewrite_hint = "Code for a Rust + macOS press-to-talk tool."
+```
+
+All fields are optional; an empty `.mumble.toml` is valid. For now the
+profile is only parsed and carried — the rewrite adapter and a future
+vocab-biasing post-processor will start consuming it.
+
 ### Debug / headless trigger
 
 When you don't want to go through the hotkey path (e.g. testing the
@@ -116,10 +146,6 @@ echo release > /tmp/mumble.fifo   # transcribe + insert
 - **Self-correction cleanup** — replace `NoOpPostProcessor` with
   an adapter that detects "scratch that", "I didn't mean that",
   "no wait", etc. and rewrites the transcript.
-- **Project context** — replace `NsWorkspaceContext` with one
-  that derives a project profile from the frontmost window's
-  cwd (e.g., reading a `.mumble.toml` in the project root), and
-  pass that profile into `PostProcessor::process`.
 - **Speech-quality metrics** — add a `MetricsSink` port; surface
   per-segment timestamps from Parakeet to compute pause ratio,
   filler density, restart count over time.

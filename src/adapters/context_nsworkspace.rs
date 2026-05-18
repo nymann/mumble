@@ -24,6 +24,7 @@ impl ActiveContextProvider for NsWorkspaceContext {
         Ok(ActiveContext {
             bundle_id,
             app_name,
+            project: None,
         })
     }
 }

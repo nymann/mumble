@@ -206,8 +206,8 @@ fn resolve_model_dir() -> Result<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn active_context_provider() -> Box<dyn ActiveContextProvider> {
-    use crate::adapters::context_nsworkspace::NsWorkspaceContext;
-    Box::new(NsWorkspaceContext::new())
+    use crate::adapters::context_project::ProjectAwareContext;
+    Box::new(ProjectAwareContext::new())
 }
 
 #[cfg(not(target_os = "macos"))]

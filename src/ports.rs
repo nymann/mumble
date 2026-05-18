@@ -1,5 +1,8 @@
+use std::path::PathBuf;
+
 use anyhow::Result;
 use crossbeam_channel::Receiver;
+use serde::Deserialize;
 
 /// Mono audio buffer at a known sample rate.
 pub struct AudioFrame {
@@ -28,6 +31,27 @@ pub struct Segment {
 pub struct ActiveContext {
     pub bundle_id: Option<String>,
     pub app_name: Option<String>,
+    /// Per-project profile loaded from `.mumble.toml` at or above the
+    /// frontmost app's working directory. `None` when no working dir is
+    /// resolvable or no profile is found.
+    pub project: Option<ProjectProfile>,
+}
+
+/// Parsed `.mumble.toml`. `root` is the directory containing the file;
+/// everything else maps 1:1 to the file. Fields are intentionally
+/// optional/empty so a stub `.mumble.toml` is still valid.
+///
+/// Downstream features (rewrite adapter, post-correction vocab biasing)
+/// will consume these later; for now they're only parsed and carried.
+#[allow(dead_code)]
+#[derive(Default, Clone, Debug, Deserialize)]
+pub struct ProjectProfile {
+    #[serde(skip)]
+    pub root: PathBuf,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub vocabulary: Vec<String>,
+    pub rewrite_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]

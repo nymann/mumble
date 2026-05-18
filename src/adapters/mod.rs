@@ -12,6 +12,8 @@ pub mod transcribe_parakeet;
 #[cfg(target_os = "macos")]
 pub mod context_nsworkspace;
 #[cfg(target_os = "macos")]
+pub mod context_project;
+#[cfg(target_os = "macos")]
 pub mod indicator_menubar;
 #[cfg(target_os = "macos")]
 pub mod text_reader_ax;
