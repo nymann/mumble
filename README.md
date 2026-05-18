@@ -272,6 +272,41 @@ Per-line schema:
 | `restart_count` | Consecutive identical-token pairs after lowercasing + stripping punctuation (e.g., "the the cat" → 1). |
 | `app_bundle_id`, `app_name` | Active foreground app at recording time. |
 
+### Stats dashboard
+
+A second binary, `mumble-stats`, renders the JSONL metrics file
+mumble has been writing into an interactive HTML dashboard and opens
+it in the default browser.
+
+```sh
+cargo run --release --bin mumble-stats        # last 30 days, opens in browser
+./target/release/mumble-stats --since 2026-05-01
+./target/release/mumble-stats --no-open       # just print the report path
+```
+
+Flags (all optional):
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--since YYYY-MM-DD` | 30 days before `--until` | First day in the report. |
+| `--until YYYY-MM-DD` | Today (UTC) | Last day in the report. |
+| `--no-open` | off | Don't spawn `/usr/bin/open`; just print the HTML path on stdout. |
+
+The dashboard shows:
+
+- Summary cards: total recordings, spoken minutes, words, weighted-avg
+  WPM, weighted-avg pause ratio, total fillers, total restarts.
+- **Daily activity** — recordings per day (bar).
+- **Speaking pace** — WPM per day (line).
+- **Pause ratio over time** — line; lower is generally better for fluency.
+- **Filler density over time** — line; lower is better.
+- **Top apps** — recordings grouped by `app_bundle_id`, top 10 (bar).
+
+The HTML is self-contained except for Chart.js, which is loaded from
+`cdn.jsdelivr.net`. If you have no metrics yet (no recordings in the
+selected range, or the metrics directory hasn't been created), the
+dashboard renders a single "no data yet" card instead of empty charts.
+
 ## Not yet built (each is one new adapter)
 
 - **Vocab-biasing post-processor** — apply each project's

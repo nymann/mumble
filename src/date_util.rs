@@ -3,8 +3,14 @@
 //! We deliberately avoid `chrono` / `time` — only a few small functions
 //! are needed, and pulling a calendar crate just for this would be
 //! overkill.
+//!
+//! Shared between the `mumble` and `mumble-stats` binaries via `#[path]`,
+//! which means each binary only uses a subset of the helpers — the
+//! `dead_code` allow is per-module rather than littering every helper.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+#![allow(dead_code)]
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `YYYY-MM-DD` for the UTC date containing `ts`.
 pub fn ymd(ts: SystemTime) -> String {
@@ -51,10 +57,63 @@ pub fn ymd_hms(ts: SystemTime) -> (i32, u32, u32, u32, u32, u32) {
     (y as i32, mo, d, h, mi, s)
 }
 
+/// Day number since the Unix epoch (1970-01-01 = 0). Negative for
+/// pre-epoch dates. Comparable as an integer; useful when iterating
+/// over `[since, until]` ranges without dragging in a calendar crate.
+pub type DayNum = i64;
+
+/// Days since the Unix epoch for the UTC date containing `ts`.
+pub fn day_num(ts: SystemTime) -> DayNum {
+    let secs = ts
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    secs.div_euclid(86_400)
+}
+
+/// `SystemTime` at the start (00:00:00 UTC) of `day`.
+pub fn system_time_for_day(day: DayNum) -> SystemTime {
+    if day >= 0 {
+        UNIX_EPOCH + Duration::from_secs((day as u64) * 86_400)
+    } else {
+        // Pre-epoch — shouldn't be reachable in practice, but stay total.
+        UNIX_EPOCH
+    }
+}
+
+/// Parse `YYYY-MM-DD` (UTC) into a day number. Strict: rejects bad
+/// shapes, out-of-range months/days, ASCII only.
+pub fn parse_ymd(s: &str) -> Option<DayNum> {
+    let s = s.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    let mo: u32 = s.get(5..7)?.parse().ok()?;
+    let d: u32 = s.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, mo, d))
+}
+
+/// Howard Hinnant's `days_from_civil` — inverse of `ymd_hms`'s civil
+/// algorithm. Returns days since 1970-01-01 (negative for pre-epoch).
+fn days_from_civil(y: i64, mo: u32, d: u32) -> i64 {
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as i64; // 0..=399
+    let m = mo as i64;
+    let d = d as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1; // 0..=365
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // 0..=146096
+    era * 146_097 + doe - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
@@ -85,5 +144,36 @@ mod tests {
     fn compact_timestamp_format() {
         let secs = 20590u64 * 86_400 + 12 * 3600 + 34 * 60 + 56;
         assert_eq!(compact_timestamp(at(secs)), "20260517T123456");
+    }
+
+    #[test]
+    fn parse_ymd_round_trip() {
+        // Epoch.
+        assert_eq!(parse_ymd("1970-01-01"), Some(0));
+        // 2026-05-17 (the known date used elsewhere in this file).
+        let day = parse_ymd("2026-05-17").expect("parsed");
+        assert_eq!(day, 20_590);
+        assert_eq!(ymd(system_time_for_day(day)), "2026-05-17");
+    }
+
+    #[test]
+    fn parse_ymd_rejects_garbage() {
+        assert!(parse_ymd("not-a-date").is_none());
+        assert!(parse_ymd("2026/05/17").is_none());
+        assert!(parse_ymd("2026-13-01").is_none());
+        assert!(parse_ymd("2026-00-10").is_none());
+        assert!(parse_ymd("2026-05-32").is_none());
+        assert!(parse_ymd("2026-05-1").is_none());
+        // Surrounding whitespace is trimmed.
+        assert_eq!(parse_ymd(" 2026-05-17 "), Some(20_590));
+    }
+
+    #[test]
+    fn day_num_matches_ymd() {
+        let secs = 20_590u64 * 86_400 + 12 * 3600;
+        assert_eq!(day_num(at(secs)), 20_590);
+        // Round-trip back to a YYYY-MM-DD string.
+        let day = day_num(at(secs));
+        assert_eq!(ymd(system_time_for_day(day)), "2026-05-17");
     }
 }
