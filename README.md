@@ -141,14 +141,36 @@ echo press   > /tmp/mumble.fifo   # speak now
 echo release > /tmp/mumble.fifo   # transcribe + insert
 ```
 
+### Metrics
+
+After each successful transcription, mumble derives a handful of
+speech-quality metrics from Parakeet's per-segment timestamps and
+appends one JSON line per recording to
+`~/Library/Application Support/mumble/metrics/{YYYY-MM-DD}.jsonl`.
+Writes are best-effort: any IO failure logs a warning and is dropped,
+never blocking the press-to-talk path.
+
+Per-line schema:
+
+| Field | Meaning |
+|---|---|
+| `timestamp` | ISO-8601 UTC, recording end. |
+| `audio_duration_sec` | Captured audio length (`samples / sample_rate`). |
+| `speech_duration_sec` | Sum of segment `(end - start)`. |
+| `pause_ratio` | `1 - speech_duration_sec / audio_duration_sec`, clamped to `[0, 1]`. |
+| `segment_count` | Number of Parakeet segments. |
+| `total_words` | `text.split_whitespace().count()`. |
+| `wpm` | `total_words / (speech_duration_sec / 60)`; `null` if speech is ~0. |
+| `filler_count` | Occurrences (case-insensitive, word-boundary) of `um`, `uh`, `like`, `you know`, `i mean`, `basically`, `actually`, `literally`, `sort of`, `kind of`. |
+| `filler_density` | `filler_count / total_words`; `null` if `total_words == 0`. |
+| `restart_count` | Consecutive identical-token pairs after lowercasing + stripping punctuation (e.g., "the the cat" → 1). |
+| `app_bundle_id`, `app_name` | Active foreground app at recording time. |
+
 ## Not yet built (each is one new adapter)
 
 - **Self-correction cleanup** — replace `NoOpPostProcessor` with
   an adapter that detects "scratch that", "I didn't mean that",
   "no wait", etc. and rewrites the transcript.
-- **Speech-quality metrics** — add a `MetricsSink` port; surface
-  per-segment timestamps from Parakeet to compute pause ratio,
-  filler density, restart count over time.
 - **Prompt-rewrite mode** — add a mode selector on the
   orchestrator (e.g., a second hotkey). In rewrite mode, the
   `PostProcessor` calls an LLM with the project context to turn

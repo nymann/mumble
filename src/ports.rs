@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use anyhow::Result;
 use crossbeam_channel::Receiver;
@@ -13,18 +14,39 @@ pub struct AudioFrame {
 #[derive(Default)]
 pub struct Transcript {
     pub text: String,
-    // Per-segment timestamps from the transcriber. Carried through the
-    // ports so a future metrics adapter (pause ratio, fillers) can
-    // consume them. Intentionally unused in V1.
-    #[allow(dead_code)]
+    // Per-segment timestamps from the transcriber. Consumed by the
+    // metrics sink (pause ratio, fillers, restarts).
     pub segments: Vec<Segment>,
 }
 
-#[allow(dead_code)]
 pub struct Segment {
     pub text: String,
     pub start_sec: f32,
     pub end_sec: f32,
+}
+
+/// Per-recording speech-quality metrics derived from the transcript +
+/// audio. Persisted by `MetricsSink` for offline review / self-training.
+pub struct Metrics {
+    pub timestamp: SystemTime,
+    pub audio_duration_sec: f32,
+    pub speech_duration_sec: f32,
+    pub pause_ratio: f32,
+    pub segment_count: usize,
+    pub total_words: usize,
+    pub wpm: Option<f32>,
+    pub filler_count: usize,
+    pub filler_density: Option<f32>,
+    pub restart_count: usize,
+    pub app_bundle_id: Option<String>,
+    pub app_name: Option<String>,
+}
+
+/// Best-effort sink for per-recording metrics. `record` must not block
+/// the orchestrator hot path — adapters swallow IO errors internally
+/// and just warn.
+pub trait MetricsSink: Send {
+    fn record(&self, m: &Metrics);
 }
 
 #[derive(Default, Clone)]

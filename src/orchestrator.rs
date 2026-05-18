@@ -4,9 +4,10 @@ use std::time::SystemTime;
 use anyhow::Result;
 use tracing::{info, warn};
 
+use crate::metrics::compute_metrics;
 use crate::ports::{
     ActiveContext, ActiveContextProvider, AudioSource, FocusedTextReader, HotkeyEvent,
-    HotkeySource, PostProcessor, RecordingIndicator, TextInserter, Transcriber,
+    HotkeySource, MetricsSink, PostProcessor, RecordingIndicator, TextInserter, Transcriber,
 };
 use crate::training_log::TrainingLog;
 
@@ -20,6 +21,7 @@ pub struct Orchestrator {
     pub indicator: Box<dyn RecordingIndicator>,
     pub text_reader: Box<dyn FocusedTextReader>,
     pub training: Option<TrainingLog>,
+    pub metrics: Option<Box<dyn MetricsSink>>,
 }
 
 /// Carry-over between the press that produced a transcript and the
@@ -94,6 +96,15 @@ impl Orchestrator {
                             continue;
                         }
                     };
+
+                    // Compute metrics before transcript is consumed by the
+                    // post-processor. Best-effort; never blocks the path.
+                    if let Some(sink) = self.metrics.as_ref()
+                        && let Some(m) =
+                            compute_metrics(&transcript, &frame, &ctx, SystemTime::now())
+                    {
+                        sink.record(&m);
+                    }
 
                     let text = match self.post.process(transcript, &ctx) {
                         Ok(t) => t,

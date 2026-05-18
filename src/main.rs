@@ -1,5 +1,6 @@
 mod adapters;
 mod config;
+mod metrics;
 mod orchestrator;
 mod ports;
 mod training_log;
@@ -21,6 +22,7 @@ use crate::adapters::{
     indicator_audio::{AudioCueIndicator, SoundConfig},
     indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
+    metrics_jsonl::JsonlMetricsSink,
     post_correction::SelfCorrectionPostProcessor,
     post_mode::{Mode, ModePostProcessor, SharedMode, shared_mode},
     post_rewrite_anthropic::AnthropicRewriteProcessor,
@@ -28,7 +30,9 @@ use crate::adapters::{
 };
 use crate::config::Config;
 use crate::orchestrator::Orchestrator;
-use crate::ports::{ActiveContextProvider, FocusedTextReader, HotkeySource, RecordingIndicator};
+use crate::ports::{
+    ActiveContextProvider, FocusedTextReader, HotkeySource, MetricsSink, RecordingIndicator,
+};
 use crate::training_log::TrainingLog;
 
 /// Push-to-talk: Hyper (⌃⌥⇧⌘, emitted by the CAPS helper when Caps
@@ -84,6 +88,15 @@ fn main() -> Result<()> {
         }
     };
 
+    let metrics: Option<Box<dyn MetricsSink>> = match JsonlMetricsSink::new() {
+        Ok(Some(s)) => Some(Box::new(s)),
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!(?err, "metrics sink disabled");
+            None
+        }
+    };
+
     let post = ModePostProcessor::new(
         mode.clone(),
         Box::new(SelfCorrectionPostProcessor),
@@ -100,6 +113,7 @@ fn main() -> Result<()> {
         indicator: build_indicator(recording_state.clone(), sound_config.clone()),
         text_reader: focused_text_reader(),
         training,
+        metrics,
     };
 
     // The orchestrator runs on a worker thread so the main thread is
