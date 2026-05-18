@@ -85,18 +85,57 @@ mumble has two post-processing modes:
 
 - **Direct** (default) — runs the heuristic self-correction cleanup
   ("scratch that", "I meant", etc.) and inserts the transcript as-is.
-- **Rewrite** — sends the transcript to Anthropic's Messages API
-  (`claude-sonnet-4-6`) to turn rambling dictation into a polished
-  prompt before insertion. Useful when dictating prompts to Claude
-  Code, ChatGPT, etc.
+- **Rewrite** — sends the transcript to an LLM to turn rambling
+  dictation into a polished prompt before insertion. Useful when
+  dictating prompts to Claude Code, ChatGPT, etc.
 
 Toggle at runtime via the **Rewrite mode** item in the menu-bar menu
 (checked when active). Set the default at startup with
 `MUMBLE_MODE=rewrite|direct` (default `direct`).
 
-Rewrite mode requires `ANTHROPIC_API_KEY` to be set. If the key is
-missing or the API call fails, mumble logs a warning and inserts the
-original transcript — you're never blocked.
+The rewrite backend is chosen with `MUMBLE_REWRITE_BACKEND`:
+
+| Value | Backend |
+|---|---|
+| `local` (default) | `mlx_lm.server` running on `127.0.0.1:8080` |
+| `anthropic` | Anthropic Messages API (`claude-sonnet-4-6`) |
+
+Unknown values warn and fall back to `local`.
+
+#### Local rewrite (default)
+
+The local backend talks to a local `mlx_lm.server` instance over its
+OpenAI-compatible chat-completions endpoint. Default model is
+[`mlx-community/Qwen3.5-4B-MLX-4bit`](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit),
+running in non-thinking mode (mumble passes
+`chat_template_kwargs.enable_thinking = false` on every request).
+
+Start the server (e.g. in launchd):
+
+```sh
+mlx_lm.server --model mlx-community/Qwen3.5-4B-MLX-4bit --host 127.0.0.1 --port 8080
+```
+
+Env vars:
+
+| Var | Default |
+|---|---|
+| `MUMBLE_LOCAL_URL` | `http://127.0.0.1:8080/v1/chat/completions` |
+| `MUMBLE_LOCAL_MODEL` | `mlx-community/Qwen3.5-4B-MLX-4bit` |
+
+The local backend requires `mlx_lm.server` to be running. If the
+server is down (or the request fails for any other reason), mumble
+logs a warning and inserts the original transcript — you're never
+blocked, so it's safe to leave rewrite mode toggled on.
+
+#### Cloud rewrite (opt-in)
+
+Set `MUMBLE_REWRITE_BACKEND=anthropic` to send transcripts to
+Anthropic's Messages API (`claude-sonnet-4-6`) instead of the local
+server. This backend requires `ANTHROPIC_API_KEY` to be set. If the
+key is missing or the API call fails, mumble logs a warning and
+inserts the original transcript — same fail-soft behavior as the
+local backend.
 
 ### Project context
 

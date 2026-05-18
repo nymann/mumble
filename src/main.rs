@@ -26,8 +26,10 @@ use crate::adapters::{
     post_correction::SelfCorrectionPostProcessor,
     post_mode::{Mode, ModePostProcessor, SharedMode, shared_mode},
     post_rewrite_anthropic::AnthropicRewriteProcessor,
+    post_rewrite_local::LocalRewriteProcessor,
     transcribe_parakeet::ParakeetTranscriber,
 };
+use crate::ports::PostProcessor;
 use crate::config::Config;
 use crate::orchestrator::Orchestrator;
 use crate::ports::{
@@ -106,7 +108,7 @@ fn main() -> Result<()> {
     let post = ModePostProcessor::new(
         mode.clone(),
         Box::new(SelfCorrectionPostProcessor),
-        Box::new(AnthropicRewriteProcessor::new()),
+        build_rewrite_backend(),
     );
 
     let orch = Orchestrator {
@@ -139,6 +141,79 @@ fn main() -> Result<()> {
         })?;
 
     run_main_event_loop(recording_state, sound_config, mode)
+}
+
+/// Rewrite-mode backend choice. Resolved from `MUMBLE_REWRITE_BACKEND`
+/// before construction so the selection itself is unit-testable without
+/// instantiating real adapters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RewriteBackend {
+    Local,
+    Anthropic,
+}
+
+/// Parse a raw `MUMBLE_REWRITE_BACKEND` value. `None` means "use the
+/// default" (local). Caller decides whether to warn on the invalid case.
+fn parse_rewrite_backend(raw: Option<&str>) -> (RewriteBackend, bool) {
+    let normalized = raw
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match normalized.as_str() {
+        "" | "local" => (RewriteBackend::Local, false),
+        "anthropic" => (RewriteBackend::Anthropic, false),
+        _ => (RewriteBackend::Local, true),
+    }
+}
+
+/// Pick the rewrite-mode backend at startup. Defaults to the local
+/// `mlx_lm.server` adapter; `MUMBLE_REWRITE_BACKEND=anthropic` opts into
+/// the cloud adapter. Unknown values warn and fall back to local — the
+/// local backend is itself fail-soft, so a typo can't break dictation.
+fn build_rewrite_backend() -> Box<dyn PostProcessor> {
+    let raw = std::env::var("MUMBLE_REWRITE_BACKEND").ok();
+    let (backend, invalid) = parse_rewrite_backend(raw.as_deref());
+    if invalid {
+        tracing::warn!(
+            value = raw.as_deref().unwrap_or(""),
+            "invalid MUMBLE_REWRITE_BACKEND, falling back to local"
+        );
+    }
+    match backend {
+        RewriteBackend::Local => Box::new(LocalRewriteProcessor::new()),
+        RewriteBackend::Anthropic => Box::new(AnthropicRewriteProcessor::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_backend_defaults_to_local() {
+        assert_eq!(parse_rewrite_backend(None), (RewriteBackend::Local, false));
+        assert_eq!(parse_rewrite_backend(Some("")), (RewriteBackend::Local, false));
+    }
+
+    #[test]
+    fn rewrite_backend_parses_known_values_case_insensitive() {
+        assert_eq!(parse_rewrite_backend(Some("local")), (RewriteBackend::Local, false));
+        assert_eq!(parse_rewrite_backend(Some("LOCAL")), (RewriteBackend::Local, false));
+        assert_eq!(
+            parse_rewrite_backend(Some("anthropic")),
+            (RewriteBackend::Anthropic, false)
+        );
+        assert_eq!(
+            parse_rewrite_backend(Some("  Anthropic  ")),
+            (RewriteBackend::Anthropic, false)
+        );
+    }
+
+    #[test]
+    fn rewrite_backend_invalid_falls_back_to_local_with_warn_flag() {
+        let (backend, invalid) = parse_rewrite_backend(Some("bogus"));
+        assert_eq!(backend, RewriteBackend::Local);
+        assert!(invalid);
+    }
 }
 
 /// Seed the runtime mode from `MUMBLE_MODE`. Unknown values warn and
