@@ -114,6 +114,23 @@ impl PrometheusMetricsSink {
         registry.register(Box::new(filler_density.clone()))?;
         registry.register(Box::new(audio_duration_seconds.clone()))?;
 
+        // CounterVec / HistogramVec only emit time series for label
+        // combinations that have been touched at least once. Without a
+        // sentinel set, `/metrics` returns an empty body until the first
+        // recording — which makes the Prometheus target look broken on a
+        // fresh install. Instantiate every family with a placeholder so
+        // HELP/TYPE lines (and zero-valued series) appear from boot.
+        let sentinel = &["bootstrap", "polish"][..];
+        recordings_total.with_label_values(sentinel);
+        words_total.with_label_values(sentinel);
+        fillers_total.with_label_values(sentinel);
+        restarts_total.with_label_values(sentinel);
+        speech_seconds_total.with_label_values(sentinel);
+        wpm.with_label_values(sentinel);
+        pause_ratio.with_label_values(sentinel);
+        filler_density.with_label_values(sentinel);
+        audio_duration_seconds.with_label_values(sentinel);
+
         Ok(Self {
             registry,
             recordings_total,
@@ -230,46 +247,65 @@ mod tests {
             .unwrap_or_else(|| panic!("missing family {name}"))
     }
 
+    /// Find the first metric whose `app` label matches `app`. Needed
+    /// because each family ships with a zero-valued bootstrap series
+    /// (`app="bootstrap"`) so `/metrics` is non-empty from boot — the
+    /// test series sits alongside it.
+    fn metric_for_app<'a>(
+        family: &'a MetricFamily,
+        app: &str,
+    ) -> &'a prometheus::proto::Metric {
+        family
+            .get_metric()
+            .iter()
+            .find(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "app" && l.get_value() == app)
+            })
+            .unwrap_or_else(|| panic!("no metric for app={app} in {}", family.get_name()))
+    }
+
     #[test]
     fn record_increments_counters_and_observes_histograms() {
         let sink = PrometheusMetricsSink::new_without_server().expect("build");
         sink.record(&sample_metrics());
         let fs = sink.registry().gather();
+        let app = "com.example.app";
 
-        let recordings = family(&fs, "mumble_recordings_total");
-        let metric = &recordings.get_metric()[0];
+        let metric = metric_for_app(family(&fs, "mumble_recordings_total"), app);
         let labels: Vec<_> = metric
             .get_label()
             .iter()
             .map(|l| (l.get_name(), l.get_value()))
             .collect();
-        assert!(labels.contains(&("app", "com.example.app")));
+        assert!(labels.contains(&("app", app)));
         assert!(labels.contains(&("mode", "polish")));
         assert_eq!(metric.get_counter().get_value(), 1.0);
 
-        let words = family(&fs, "mumble_words_total");
-        assert_eq!(words.get_metric()[0].get_counter().get_value(), 18.0);
+        let m = metric_for_app(family(&fs, "mumble_words_total"), app);
+        assert_eq!(m.get_counter().get_value(), 18.0);
 
-        let fillers = family(&fs, "mumble_fillers_total");
-        assert_eq!(fillers.get_metric()[0].get_counter().get_value(), 2.0);
+        let m = metric_for_app(family(&fs, "mumble_fillers_total"), app);
+        assert_eq!(m.get_counter().get_value(), 2.0);
 
-        let restarts = family(&fs, "mumble_restarts_total");
-        assert_eq!(restarts.get_metric()[0].get_counter().get_value(), 1.0);
+        let m = metric_for_app(family(&fs, "mumble_restarts_total"), app);
+        assert_eq!(m.get_counter().get_value(), 1.0);
 
-        let speech = family(&fs, "mumble_speech_seconds_total");
-        assert_eq!(speech.get_metric()[0].get_counter().get_value(), 6.0);
+        let m = metric_for_app(family(&fs, "mumble_speech_seconds_total"), app);
+        assert_eq!(m.get_counter().get_value(), 6.0);
 
-        let wpm = family(&fs, "mumble_wpm");
-        assert_eq!(wpm.get_metric()[0].get_histogram().get_sample_count(), 1);
+        let m = metric_for_app(family(&fs, "mumble_wpm"), app);
+        assert_eq!(m.get_histogram().get_sample_count(), 1);
 
-        let pause = family(&fs, "mumble_pause_ratio");
-        assert_eq!(pause.get_metric()[0].get_histogram().get_sample_count(), 1);
+        let m = metric_for_app(family(&fs, "mumble_pause_ratio"), app);
+        assert_eq!(m.get_histogram().get_sample_count(), 1);
 
-        let dens = family(&fs, "mumble_filler_density");
-        assert_eq!(dens.get_metric()[0].get_histogram().get_sample_count(), 1);
+        let m = metric_for_app(family(&fs, "mumble_filler_density"), app);
+        assert_eq!(m.get_histogram().get_sample_count(), 1);
 
-        let dur = family(&fs, "mumble_audio_duration_seconds");
-        assert_eq!(dur.get_metric()[0].get_histogram().get_sample_count(), 1);
+        let m = metric_for_app(family(&fs, "mumble_audio_duration_seconds"), app);
+        assert_eq!(m.get_histogram().get_sample_count(), 1);
     }
 
     #[test]
@@ -280,22 +316,30 @@ mod tests {
         m.filler_density = None;
         sink.record(&m);
         let fs = sink.registry().gather();
+        let app = "com.example.app";
 
-        // Counters still fire.
-        let recordings = family(&fs, "mumble_recordings_total");
-        assert_eq!(recordings.get_metric()[0].get_counter().get_value(), 1.0);
+        // Counter for this app fired.
+        let recordings = metric_for_app(family(&fs, "mumble_recordings_total"), app);
+        assert_eq!(recordings.get_counter().get_value(), 1.0);
 
-        // HistogramVec families with no observations are omitted from
-        // `gather()` entirely, so the absence of the family is the
-        // evidence we want.
-        let wpm_missing = fs.iter().all(|f| f.get_name() != "mumble_wpm");
-        let dens_missing = fs.iter().all(|f| f.get_name() != "mumble_filler_density");
-        assert!(wpm_missing, "wpm should not be observed when None");
-        assert!(dens_missing, "filler_density should not be observed when None");
+        // wpm/filler_density: no observation for this app — only the
+        // zero-valued bootstrap series exists in those families.
+        let no_app_series = |name: &str| {
+            !family(&fs, name).get_metric().iter().any(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "app" && l.get_value() == app)
+            })
+        };
+        assert!(no_app_series("mumble_wpm"), "wpm shouldn't observe when None");
+        assert!(
+            no_app_series("mumble_filler_density"),
+            "filler_density shouldn't observe when None"
+        );
 
         // Pause-ratio and audio-duration are unconditional and should still fire.
-        let pause = family(&fs, "mumble_pause_ratio");
-        assert_eq!(pause.get_metric()[0].get_histogram().get_sample_count(), 1);
+        let pause = metric_for_app(family(&fs, "mumble_pause_ratio"), app);
+        assert_eq!(pause.get_histogram().get_sample_count(), 1);
     }
 
     #[test]
@@ -305,8 +349,7 @@ mod tests {
         m.app_bundle_id = None;
         sink.record(&m);
         let fs = sink.registry().gather();
-        let recordings = family(&fs, "mumble_recordings_total");
-        let metric = &recordings.get_metric()[0];
+        let metric = metric_for_app(family(&fs, "mumble_recordings_total"), "unknown");
         let app_label = metric
             .get_label()
             .iter()
@@ -314,6 +357,7 @@ mod tests {
             .map(|l| l.get_value().to_string())
             .unwrap_or_default();
         assert_eq!(app_label, "unknown");
+        assert_eq!(metric.get_counter().get_value(), 1.0);
     }
 
     #[test]
