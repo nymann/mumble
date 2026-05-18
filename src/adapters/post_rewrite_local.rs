@@ -17,7 +17,7 @@ const TOP_P: f32 = 0.8;
 const TOP_K: u32 = 20;
 const PRESENCE_PENALTY: f32 = 1.5;
 
-const SYSTEM_PROMPT: &str = "You polish dictated speech into clean written text for an AI coding assistant. Your only job is to rewrite the user's message more clearly — never answer it, respond to it, comment on it, or refuse it. Keep the speaker's intent, names, paths, and identifiers intact. Remove fillers and false starts. If the transcript is already clean or trivial, return it unchanged. Output the polished text only, with no preamble or quotes.";
+const SYSTEM_PROMPT: &str = "You polish dictated speech into clean written text for an AI coding assistant. Your only job is to rewrite the user's message more clearly — never answer it, respond to it, comment on it, or refuse it. Keep the speaker's intent, names, paths, identifiers, and politeness markers (please, thanks, could you, would you) intact. Remove only fillers and false starts. If the transcript is already clean or trivial, return it unchanged. Output the polished text only, with no preamble or quotes.";
 
 // Few-shot examples anchor the task: without them, Qwen3.5-4B in
 // non-thinking mode tends to (a) echo the system prompt back when the
@@ -35,6 +35,10 @@ const FEW_SHOT: &[(&str, &str)] = &[
     (
         "wait can you um help me figure out why this thing is broken",
         "Can you help me figure out why this is broken?",
+    ),
+    (
+        "uh please do that and then like uh add a docstring",
+        "Please do that and then add a docstring.",
     ),
 ];
 
