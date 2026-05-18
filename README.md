@@ -154,10 +154,33 @@ short context line on every request — today's UTC date, the active app's
 bundle id, and the active project's name (if any) — so the model can
 ground time-sensitive or context-sensitive requests.
 
+#### Tool use
+
+Assistant mode is a **tool-using loop**: the model can request that
+mumble run one of the registered tools, mumble executes it in Rust and
+feeds the result back, and the loop continues until the model returns
+a final answer with no tool calls (or hits the 5-iteration cap, at
+which point assist fails like any other error).
+
+| Tool | What it does |
+|---|---|
+| `get_weather(location)` | Current weather for a city via wttr.in. |
+| `current_time(timezone)` | Current local time in an IANA timezone (`Europe/Copenhagen`, `UTC`, …). |
+| `web_fetch(url)` | Fetch an http/https URL; bodies > 64 KB are rejected, output is HTML-stripped and truncated to 4 KB. |
+| `read_file(path)` | Read a UTF-8 file, up to 256 KB. Sandboxed to `$HOME`, `$TMPDIR`, and the focused project root — paths outside those roots are rejected. |
+| `get_clipboard()` | Read the system clipboard (macOS only, via `pbpaste`). |
+
+Adding a new tool: implement the `Tool` trait in
+`src/tools/<name>.rs` and register it in `build_tool_registry` in
+`src/main.rs`. The trait is three methods (`name`, `definition`,
+`execute(args, ctx)`); the registry takes care of dispatch and the
+adapter takes care of the request/response loop.
+
 Failure semantics differ from Rewrite mode: there's no useful fallback
 for assistant output, so any failure (server down, empty response,
-network error) inserts **nothing** and plays the macOS "Basso" sound
-after the normal stop cue, so you know the press wasn't silent.
+network error, tool loop didn't converge) inserts **nothing** and
+plays the macOS "Basso" sound after the normal stop cue, so you know
+the press wasn't silent.
 
 The existing Hyper + J behavior (polish / rewrite) is unchanged — the
 two hotkeys are independent.

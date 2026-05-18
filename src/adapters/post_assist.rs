@@ -1,15 +1,23 @@
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tracing::{debug, warn};
 
 use crate::date_util::ymd;
 use crate::ports::{ActiveContext, PostProcessor, Transcript};
+use crate::tools::ToolRegistry;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
 const DEFAULT_MODEL: &str = "mlx-community/Qwen3.5-4B-MLX-4bit";
 const MAX_TOKENS: u32 = 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Hard cap on the tool-use loop. Each iteration is one round-trip to
+/// the model; an iteration either resolves to a final answer or to one
+/// or more tool calls that need dispatching before the next iteration.
+const MAX_ITERATIONS: usize = 5;
 
 // Per Qwen3.5 model card, non-thinking mode sampling. Matches the
 // rewrite adapter — same model, same recommended knobs.
@@ -18,7 +26,7 @@ const TOP_P: f32 = 0.8;
 const TOP_K: u32 = 20;
 const PRESENCE_PENALTY: f32 = 1.5;
 
-const SYSTEM_PROMPT_BASE: &str = "You are an assistant. The user has dictated a request. Generate the requested content directly. Output only the requested content — no preamble, no explanation, no markdown formatting, no quotes around it.";
+const SYSTEM_PROMPT_BASE: &str = "You are an assistant. The user has dictated a request. Generate the requested content directly. You have access to tools — call them when they would let you give a better answer (e.g. for current weather, current local time, fetching a web page, reading a file, or reading the clipboard). When you have enough information, output only the requested content — no preamble, no explanation, no markdown formatting, no quotes around it.";
 
 // Few-shot anchors. Without them Qwen3.5-4B in non-thinking mode often
 // wraps the response in quotes or adds a "Sure, here's..." preamble.
@@ -42,6 +50,12 @@ const FEW_SHOT: &[(&str, &str)] = &[
 /// the rewrite adapter; environment knobs (`MUMBLE_LOCAL_URL`,
 /// `MUMBLE_LOCAL_MODEL`) are shared.
 ///
+/// Supports OpenAI-style function calling: the registered tools' JSON
+/// definitions are sent on every request, and we dispatch any
+/// `tool_calls` returned by the model back through `ToolRegistry`. The
+/// loop terminates when the model returns a final answer with no tool
+/// calls, or hits `MAX_ITERATIONS`.
+///
 /// Unlike `LocalRewriteProcessor`, this adapter surfaces failures to the
 /// orchestrator as `Err`. Assist mode has no useful fallback (the raw
 /// dictation isn't what the user wanted typed), so the orchestrator
@@ -50,10 +64,11 @@ pub struct AssistantPostProcessor {
     client: reqwest::blocking::Client,
     url: String,
     model: String,
+    tools: Arc<ToolRegistry>,
 }
 
 impl AssistantPostProcessor {
-    pub fn new() -> Self {
+    pub fn new(tools: Arc<ToolRegistry>) -> Self {
         let url = std::env::var("MUMBLE_LOCAL_URL")
             .ok()
             .filter(|s| !s.is_empty())
@@ -66,33 +81,75 @@ impl AssistantPostProcessor {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .unwrap_or_else(|_| reqwest::blocking::Client::new());
-        Self { client, url, model }
+        Self { client, url, model, tools }
     }
 
-    fn assist(&self, text: &str, system_prompt: &str) -> Result<String> {
-        let body = build_request(&self.model, text, system_prompt);
+    fn assist(&self, text: &str, system_prompt: &str, ctx: &ActiveContext) -> Result<String> {
+        let tool_defs = self.tools.definitions();
+        let mut messages: Vec<Value> = Vec::with_capacity(2 + 2 * FEW_SHOT.len());
+        messages.push(json!({"role": "system", "content": system_prompt}));
+        for (q, a) in FEW_SHOT {
+            messages.push(json!({"role": "user", "content": q}));
+            messages.push(json!({"role": "assistant", "content": a}));
+        }
+        messages.push(json!({"role": "user", "content": text}));
 
-        let resp = self
-            .client
-            .post(&self.url)
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()?;
+        for iteration in 0..MAX_ITERATIONS {
+            let body = build_request(&self.model, &messages, &tool_defs);
+            let resp = self
+                .client
+                .post(&self.url)
+                .header("content-type", "application/json")
+                .json(&body)
+                .send()?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().unwrap_or_default();
+                anyhow::bail!("local llm api error: status={status} body={body}");
+            }
 
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().unwrap_or_default();
-            anyhow::bail!("local llm api error: status={status} body={body}");
+            let parsed: ChatResponse = resp.json()?;
+            let choice = parsed
+                .choices
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("response has no choices"))?;
+            let message = choice.message;
+
+            let has_tool_calls = message
+                .tool_calls
+                .as_ref()
+                .map(|v| !v.is_empty())
+                .unwrap_or(false);
+            let content = message.content.clone().unwrap_or_default();
+
+            if !has_tool_calls {
+                let trimmed = content.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("empty assistant response");
+                }
+                debug!(iteration, "tool loop converged");
+                return Ok(trimmed.to_string());
+            }
+
+            // Push the assistant message verbatim (content + tool_calls)
+            // so the model sees the same history it generated. OpenAI /
+            // Qwen chat templates require this for the follow-up to
+            // resolve the `tool_call_id` references.
+            let calls = message.tool_calls.clone().unwrap_or_default();
+            messages.push(assistant_tool_call_message(&content, &calls));
+
+            for call in &calls {
+                let result = dispatch_tool(&self.tools, call, ctx);
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": result,
+                }));
+            }
         }
 
-        let parsed: ChatResponse = resp.json()?;
-        let response = extract_content(&parsed)?;
-
-        let trimmed = response.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("local llm api returned empty content");
-        }
-        Ok(trimmed.to_string())
+        anyhow::bail!("tool loop did not converge after {MAX_ITERATIONS} iterations");
     }
 }
 
@@ -102,8 +159,58 @@ impl PostProcessor for AssistantPostProcessor {
             anyhow::bail!("assistant input was empty");
         }
         let system_prompt = build_system_prompt(SystemTime::now(), ctx);
-        self.assist(&transcript.text, &system_prompt)
+        self.assist(&transcript.text, &system_prompt, ctx)
     }
+}
+
+/// Execute one tool call. Errors are flattened into a string the model
+/// can read so it can recover; we never bubble a tool failure out of the
+/// loop. The "Error: " prefix is a hint to the model.
+fn dispatch_tool(registry: &ToolRegistry, call: &ToolCall, ctx: &ActiveContext) -> String {
+    let args: Value = if call.function.arguments.trim().is_empty() {
+        Value::Object(Default::default())
+    } else {
+        match serde_json::from_str(&call.function.arguments) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(tool = %call.function.name, ?e, "tool arguments not valid JSON");
+                return format!("Error: invalid JSON arguments: {e}");
+            }
+        }
+    };
+    match registry.execute(&call.function.name, args, ctx) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(tool = %call.function.name, ?e, "tool execution failed");
+            format!("Error: {e}")
+        }
+    }
+}
+
+fn assistant_tool_call_message(content: &str, calls: &[ToolCall]) -> Value {
+    let calls_json: Vec<Value> = calls
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.function.name,
+                    "arguments": c.function.arguments,
+                }
+            })
+        })
+        .collect();
+    let content_value: Value = if content.is_empty() {
+        Value::Null
+    } else {
+        Value::String(content.to_string())
+    };
+    json!({
+        "role": "assistant",
+        "content": content_value,
+        "tool_calls": calls_json,
+    })
 }
 
 /// Compose the runtime system prompt: the static instruction plus a
@@ -122,26 +229,11 @@ fn build_system_prompt(now: SystemTime, ctx: &ActiveContext) -> String {
     )
 }
 
-fn build_request<'a>(model: &'a str, user: &'a str, system_prompt: &'a str) -> ChatRequest<'a> {
-    let mut messages = Vec::with_capacity(2 + 2 * FEW_SHOT.len());
-    messages.push(ChatMessage {
-        role: "system",
-        content: system_prompt,
-    });
-    for (q, a) in FEW_SHOT {
-        messages.push(ChatMessage {
-            role: "user",
-            content: q,
-        });
-        messages.push(ChatMessage {
-            role: "assistant",
-            content: a,
-        });
-    }
-    messages.push(ChatMessage {
-        role: "user",
-        content: user,
-    });
+fn build_request<'a>(
+    model: &'a str,
+    messages: &'a [Value],
+    tools: &'a [Value],
+) -> ChatRequest<'a> {
     ChatRequest {
         model,
         max_tokens: MAX_TOKENS,
@@ -150,6 +242,7 @@ fn build_request<'a>(model: &'a str, user: &'a str, system_prompt: &'a str) -> C
         top_k: TOP_K,
         presence_penalty: PRESENCE_PENALTY,
         messages,
+        tools,
         // Qwen3.5 defaults to thinking mode (chain-of-thought into
         // message.reasoning). Without this flag the model burns the
         // entire max_tokens budget on thinking and message.content
@@ -161,19 +254,6 @@ fn build_request<'a>(model: &'a str, user: &'a str, system_prompt: &'a str) -> C
     }
 }
 
-fn extract_content(resp: &ChatResponse) -> Result<String> {
-    let choice = resp
-        .choices
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("response has no choices"))?;
-    let content = choice
-        .message
-        .content
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("response choice has no content"))?;
-    Ok(content.clone())
-}
-
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
@@ -182,14 +262,9 @@ struct ChatRequest<'a> {
     top_p: f32,
     top_k: u32,
     presence_penalty: f32,
-    messages: Vec<ChatMessage<'a>>,
+    messages: &'a [Value],
+    tools: &'a [Value],
     chat_template_kwargs: ChatTemplateKwargs,
-}
-
-#[derive(Serialize)]
-struct ChatMessage<'a> {
-    role: &'a str,
-    content: &'a str,
 }
 
 #[derive(Serialize)]
@@ -207,21 +282,44 @@ struct ChatChoice {
     message: ChatResponseMessage,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct ChatResponseMessage {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<ToolCall>>,
+}
+
+#[derive(Deserialize, Clone)]
+struct ToolCall {
+    id: String,
+    #[serde(rename = "type", default)]
+    #[allow(dead_code)]
+    kind: Option<String>,
+    function: ToolCallFunction,
+}
+
+#[derive(Deserialize, Clone)]
+struct ToolCallFunction {
+    name: String,
+    arguments: String,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ports::ProjectProfile;
+    use crate::tools::Tool;
+    use std::sync::Mutex;
     use std::time::{Duration, UNIX_EPOCH};
 
     fn fixed_time() -> SystemTime {
         // 2026-05-17 00:00:00 UTC (matches the date helper's known case).
         UNIX_EPOCH + Duration::from_secs(20590 * 86_400)
+    }
+
+    fn empty_registry() -> Arc<ToolRegistry> {
+        Arc::new(ToolRegistry::new(vec![]))
     }
 
     #[test]
@@ -261,14 +359,22 @@ mod tests {
             ..ActiveContext::default()
         };
         let prompt = build_system_prompt(fixed_time(), &ctx);
-        let req = build_request("test-model", "write a haiku", &prompt);
+        let mut messages: Vec<Value> = Vec::new();
+        messages.push(json!({"role": "system", "content": prompt}));
+        for (q, a) in FEW_SHOT {
+            messages.push(json!({"role": "user", "content": q}));
+            messages.push(json!({"role": "assistant", "content": a}));
+        }
+        messages.push(json!({"role": "user", "content": "write a haiku"}));
+        let tools: Vec<Value> = vec![];
+        let req = build_request("test-model", &messages, &tools);
         let v = serde_json::to_value(&req).unwrap();
         assert_eq!(v["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(v["model"], "test-model");
         assert_eq!(v["max_tokens"], MAX_TOKENS);
+        assert!(v["tools"].is_array());
 
-        // System message is the freshly-built prompt with the dynamic line.
-        assert_eq!(v["messages"][0]["role"], "system");
+        // System message includes the dynamic context line.
         let sys = v["messages"][0]["content"].as_str().unwrap();
         assert!(sys.contains("Today is 2026-05-17."));
         assert!(sys.contains("Active app: com.example.app."));
@@ -278,58 +384,130 @@ mod tests {
         let last = 1 + 2 * FEW_SHOT.len();
         assert_eq!(v["messages"][last]["role"], "user");
         assert_eq!(v["messages"][last]["content"], "write a haiku");
-
-        // Few-shot pairs alternate user/assistant.
-        for (i, (q, a)) in FEW_SHOT.iter().enumerate() {
-            let user_idx = 1 + 2 * i;
-            let asst_idx = user_idx + 1;
-            assert_eq!(v["messages"][user_idx]["role"], "user");
-            assert_eq!(v["messages"][user_idx]["content"], *q);
-            assert_eq!(v["messages"][asst_idx]["role"], "assistant");
-            assert_eq!(v["messages"][asst_idx]["content"], *a);
-        }
     }
 
     #[test]
-    fn extract_content_pulls_first_choice_message() {
-        let raw = r#"{
-            "choices": [
-                {"message": {"role": "assistant", "content": "I'm out of office..."}}
-            ]
-        }"#;
-        let parsed: ChatResponse = serde_json::from_str(raw).unwrap();
-        let out = extract_content(&parsed).unwrap();
-        assert_eq!(out, "I'm out of office...");
-    }
-
-    #[test]
-    fn extract_content_errors_when_content_missing() {
-        let raw = r#"{
-            "choices": [
-                {"message": {"role": "assistant"}}
-            ]
-        }"#;
-        let parsed: ChatResponse = serde_json::from_str(raw).unwrap();
-        assert!(extract_content(&parsed).is_err());
-    }
-
-    #[test]
-    fn extract_content_errors_when_choices_empty() {
-        let raw = r#"{"choices": []}"#;
-        let parsed: ChatResponse = serde_json::from_str(raw).unwrap();
-        assert!(extract_content(&parsed).is_err());
+    fn request_body_serializes_tools_array() {
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "x",
+                "description": "y",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        })];
+        let messages: Vec<Value> = vec![json!({"role": "user", "content": "hi"})];
+        let req = build_request("m", &messages, &tools);
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v["tools"][0]["function"]["name"], "x");
+        assert_eq!(v["chat_template_kwargs"]["enable_thinking"], false);
     }
 
     #[test]
     fn process_errors_on_empty_input() {
-        // No useful request to send; surface as Err so the orchestrator
-        // plays the error cue instead of inserting nothing silently.
-        let mut p = AssistantPostProcessor::new();
+        let mut p = AssistantPostProcessor::new(empty_registry());
         let t = Transcript {
             text: "   ".into(),
             segments: vec![],
         };
         let ctx = ActiveContext::default();
         assert!(p.process(t, &ctx).is_err());
+    }
+
+    /// Counts how many times `execute` has been called. Used to assert
+    /// the loop dispatches the right tool the right number of times.
+    struct CallCounterTool {
+        count: Mutex<usize>,
+    }
+
+    impl Tool for CallCounterTool {
+        fn name(&self) -> &'static str {
+            "counter"
+        }
+        fn definition(&self) -> Value {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "counter",
+                    "description": "increment a counter",
+                    "parameters": {"type": "object", "properties": {}, "required": []}
+                }
+            })
+        }
+        fn execute(&self, _args: Value, _ctx: &ActiveContext) -> Result<String> {
+            let mut g = self.count.lock().unwrap();
+            *g += 1;
+            Ok(format!("count={}", *g))
+        }
+    }
+
+    #[test]
+    fn dispatch_tool_returns_error_string_on_unknown() {
+        let r = ToolRegistry::new(vec![]);
+        let call = ToolCall {
+            id: "x".into(),
+            kind: None,
+            function: ToolCallFunction {
+                name: "nope".into(),
+                arguments: "{}".into(),
+            },
+        };
+        let out = dispatch_tool(&r, &call, &ActiveContext::default());
+        assert!(out.starts_with("Error:"), "got: {out}");
+    }
+
+    #[test]
+    fn dispatch_tool_returns_error_string_on_bad_json() {
+        let r = ToolRegistry::new(vec![Box::new(CallCounterTool {
+            count: Mutex::new(0),
+        })]);
+        let call = ToolCall {
+            id: "x".into(),
+            kind: None,
+            function: ToolCallFunction {
+                name: "counter".into(),
+                arguments: "{not json".into(),
+            },
+        };
+        let out = dispatch_tool(&r, &call, &ActiveContext::default());
+        assert!(out.starts_with("Error:"), "got: {out}");
+    }
+
+    #[test]
+    fn dispatch_tool_calls_registry_on_happy_path() {
+        let r = ToolRegistry::new(vec![Box::new(CallCounterTool {
+            count: Mutex::new(0),
+        })]);
+        let call = ToolCall {
+            id: "x".into(),
+            kind: None,
+            function: ToolCallFunction {
+                name: "counter".into(),
+                arguments: "{}".into(),
+            },
+        };
+        let out = dispatch_tool(&r, &call, &ActiveContext::default());
+        assert_eq!(out, "count=1");
+    }
+
+    #[test]
+    fn assistant_tool_call_message_shape() {
+        let calls = vec![ToolCall {
+            id: "abc".into(),
+            kind: Some("function".into()),
+            function: ToolCallFunction {
+                name: "get_weather".into(),
+                arguments: r#"{"location":"Copenhagen"}"#.into(),
+            },
+        }];
+        let msg = assistant_tool_call_message("", &calls);
+        assert_eq!(msg["role"], "assistant");
+        assert!(msg["content"].is_null());
+        assert_eq!(msg["tool_calls"][0]["id"], "abc");
+        assert_eq!(msg["tool_calls"][0]["function"]["name"], "get_weather");
+        assert_eq!(
+            msg["tool_calls"][0]["function"]["arguments"],
+            r#"{"location":"Copenhagen"}"#
+        );
     }
 }

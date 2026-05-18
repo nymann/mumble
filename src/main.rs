@@ -4,6 +4,7 @@ mod date_util;
 mod metrics;
 mod orchestrator;
 mod ports;
+mod tools;
 mod training_log;
 
 use std::path::PathBuf;
@@ -123,7 +124,7 @@ fn main() -> Result<()> {
     // Assistant mode shares the same local mlx_lm.server backend as the
     // rewrite path (same model, same env knobs) — only the prompt and
     // failure semantics differ.
-    let post_assist = AssistantPostProcessor::new();
+    let post_assist = AssistantPostProcessor::new(build_tool_registry());
 
     let orch = Orchestrator {
         hotkey: build_hotkey()?,
@@ -156,6 +157,25 @@ fn main() -> Result<()> {
         })?;
 
     run_main_event_loop(recording_state, sound_config, mode)
+}
+
+/// Assemble the tool registry handed to the assistant adapter. The
+/// macOS-only `GetClipboard` is registered conditionally so the binary
+/// doesn't expose a tool it can't fulfill on other platforms.
+fn build_tool_registry() -> Arc<crate::tools::ToolRegistry> {
+    use crate::tools::{Tool, ToolRegistry, clock, read_file, weather, web_fetch};
+    let mut tools: Vec<Box<dyn Tool>> = vec![
+        Box::new(weather::GetWeather::new()),
+        Box::new(clock::CurrentTime::new()),
+        Box::new(web_fetch::WebFetch::new()),
+        Box::new(read_file::ReadFile::new()),
+    ];
+    #[cfg(target_os = "macos")]
+    {
+        use crate::tools::clipboard;
+        tools.push(Box::new(clipboard::GetClipboard::new()));
+    }
+    Arc::new(ToolRegistry::new(tools))
 }
 
 /// Rewrite-mode backend choice. Resolved from `MUMBLE_REWRITE_BACKEND`
