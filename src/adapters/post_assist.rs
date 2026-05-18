@@ -43,21 +43,12 @@ const FEW_SHOT: &[(&str, &str)] = &[
         "what's the capital of denmark",
         "Copenhagen",
     ),
-    // Clipboard-aware patterns. The placeholder bracketed text teaches the
-    // shape (one-line answer, no preamble) — actual content arrives via the
-    // get_clipboard tool round-trip.
-    (
-        "summarize this",
-        "[Summary of the clipboard content goes here.]",
-    ),
-    (
-        "translate the clipboard to Danish",
-        "[Danish translation of the clipboard content goes here.]",
-    ),
-    (
-        "rewrite this to be more concise",
-        "[Concise rewrite of the clipboard content goes here.]",
-    ),
+    // Note: don't add few-shot pairs with placeholder text for clipboard
+    // operations ("summarize this" → "[Summary goes here.]"). The model
+    // learns the literal placeholder shape and stops calling
+    // get_clipboard. The system-prompt instruction above is enough; the
+    // tool call lands reliably without text-only few-shot to compete
+    // with it.
 ];
 
 /// LLM-backed post-processor that treats the transcript as a request the
@@ -107,7 +98,8 @@ impl AssistantPostProcessor {
             messages.push(json!({"role": "user", "content": q}));
             messages.push(json!({"role": "assistant", "content": a}));
         }
-        messages.push(json!({"role": "user", "content": text}));
+        let user_content = inject_clipboard_if_referenced(text);
+        messages.push(json!({"role": "user", "content": user_content}));
 
         for iteration in 0..MAX_ITERATIONS {
             let body = build_request(&self.model, &messages, &tool_defs);
@@ -226,6 +218,71 @@ fn assistant_tool_call_message(content: &str, calls: &[ToolCall]) -> Value {
         "content": content_value,
         "tool_calls": calls_json,
     })
+}
+
+/// Trigger phrases that mean "operate on the clipboard." Word-boundary
+/// matched in `inject_clipboard_if_referenced`. Kept narrow to avoid
+/// false positives — bare "this" is intentionally NOT a trigger; we
+/// only fire on the explicit phrasings users actually dictate.
+const CLIPBOARD_TRIGGERS: &[&str] = &[
+    "this",
+    "the clipboard",
+    "the text",
+    "the article",
+    "the snippet",
+    "the content",
+    "what i copied",
+    "what's in the clipboard",
+];
+
+/// If the user's dictation references clipboard content (e.g. "summarize
+/// this", "translate the clipboard"), shell out to `pbpaste` and prepend
+/// the contents to the user message. Skipping the tool-call round-trip
+/// for this case is faster *and* more reliable than asking a 4B model to
+/// decide whether to fetch the clipboard — few-shot examples that
+/// answer directly tend to drown out the tool-call instruction.
+fn inject_clipboard_if_referenced(text: &str) -> String {
+    if !references_clipboard(text) {
+        return text.to_string();
+    }
+    match read_clipboard() {
+        Some(clip) if !clip.trim().is_empty() => {
+            let truncated = if clip.len() > 4096 {
+                format!("{}\n…[truncated]", &clip[..4096])
+            } else {
+                clip
+            };
+            format!(
+                "Clipboard contents:\n---\n{}\n---\n\nRequest: {}",
+                truncated, text
+            )
+        }
+        _ => text.to_string(),
+    }
+}
+
+fn references_clipboard(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    CLIPBOARD_TRIGGERS.iter().any(|trigger| {
+        // Word-bounded match for single-word triggers ("this"), substring
+        // match for multi-word triggers (already context-rich).
+        if trigger.contains(' ') {
+            lower.contains(trigger)
+        } else {
+            lower.split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == *trigger)
+        }
+    })
+}
+
+fn read_clipboard() -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/pbpaste")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Compose the runtime system prompt: the static instruction plus a
@@ -363,6 +420,24 @@ mod tests {
 
     fn empty_registry() -> Arc<ToolRegistry> {
         Arc::new(ToolRegistry::new(vec![]))
+    }
+
+    #[test]
+    fn references_clipboard_fires_on_known_phrases() {
+        assert!(references_clipboard("summarize this"));
+        assert!(references_clipboard("Summarize This."));
+        assert!(references_clipboard("translate the clipboard to Danish"));
+        assert!(references_clipboard("rewrite the text"));
+        assert!(references_clipboard("explain the snippet"));
+        assert!(references_clipboard("what i copied just now"));
+    }
+
+    #[test]
+    fn references_clipboard_does_not_fire_on_unrelated() {
+        assert!(!references_clipboard("what is the weather in copenhagen"));
+        assert!(!references_clipboard("write an out of office message for next week"));
+        // 'this' as a substring inside another word shouldn't match.
+        assert!(!references_clipboard("thistle is a plant"));
     }
 
     #[test]
