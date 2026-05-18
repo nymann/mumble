@@ -1,5 +1,6 @@
 mod adapters;
 mod config;
+mod date_util;
 mod metrics;
 mod orchestrator;
 mod ports;
@@ -23,13 +24,15 @@ use crate::adapters::{
     indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
     metrics_jsonl::JsonlMetricsSink,
+    post_assist::AssistantPostProcessor,
     post_correction::SelfCorrectionPostProcessor,
     post_mode::{Mode, ModePostProcessor, SharedMode, shared_mode},
     post_rewrite_anthropic::AnthropicRewriteProcessor,
     post_rewrite_local::LocalRewriteProcessor,
     transcribe_parakeet::ParakeetTranscriber,
 };
-use crate::ports::PostProcessor;
+use crate::ports::{HotkeyIntent, PostProcessor};
+use global_hotkey::hotkey::HotKey;
 use crate::config::Config;
 use crate::orchestrator::Orchestrator;
 use crate::ports::{
@@ -37,14 +40,21 @@ use crate::ports::{
 };
 use crate::training_log::TrainingLog;
 
-/// Push-to-talk: Hyper (⌃⌥⇧⌘, emitted by the CAPS helper when Caps
-/// Lock is held) + J. Registered via Carbon's `RegisterEventHotKey`.
+/// Polish-mode push-to-talk key: Hyper (⌃⌥⇧⌘, emitted by the CAPS helper
+/// when Caps Lock is held) + J. Registered via Carbon's
+/// `RegisterEventHotKey`.
 ///
 /// Q used to be the trigger but conflicts with macOS's `⌃⌘Q` "Lock
 /// Screen" Symbolic Hotkey: those are dispatched before Carbon
 /// hotkeys, so any ⌃⌘ chord containing Q locks the screen. `⌃⌘J`
 /// isn't a system shortcut, so `Hyper+J` reaches us cleanly.
 const TRIGGER_KEY: Code = Code::KeyJ;
+
+/// Assistant-mode push-to-talk key: Hyper + K. Picked because (a) it sits
+/// right next to J on QWERTY so the two motions feel related, and (b)
+/// `⌃⌘K` is not a system Symbolic Hotkey, so the chord reaches Carbon
+/// cleanly the same way `Hyper+J` does.
+const ASSIST_KEY: Code = Code::KeyK;
 
 /// Reuse the Parakeet V3 bundle that `handy` already downloaded.
 /// Override with `MUMBLE_MODEL_DIR` if you want a different copy.
@@ -105,17 +115,22 @@ fn main() -> Result<()> {
         }
     };
 
-    let post = ModePostProcessor::new(
+    let post_polish = ModePostProcessor::new(
         mode.clone(),
         Box::new(SelfCorrectionPostProcessor),
         build_rewrite_backend(),
     );
+    // Assistant mode shares the same local mlx_lm.server backend as the
+    // rewrite path (same model, same env knobs) — only the prompt and
+    // failure semantics differ.
+    let post_assist = AssistantPostProcessor::new();
 
     let orch = Orchestrator {
         hotkey: build_hotkey()?,
         audio: Box::new(CpalDefaultMic::new()?),
         transcriber: Box::new(ParakeetTranscriber::load(model_dir)?),
-        post: Box::new(post),
+        post_polish: Box::new(post_polish),
+        post_assist: Box::new(post_assist),
         context: active_context_provider(),
         inserter: Box::new(EnigoTyper::new()?),
         indicator: build_indicator(
@@ -236,7 +251,13 @@ fn build_hotkey() -> Result<Box<dyn HotkeySource>> {
         return Ok(Box::new(FifoHotkey::new(path)?));
     }
     let mods = Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT | Modifiers::META;
-    Ok(Box::new(GlobalHotkey::new(mods, TRIGGER_KEY)?))
+    // Two chords on one source so the orchestrator sees a single
+    // intent-tagged event stream.
+    let bindings = vec![
+        (HotKey::new(Some(mods), TRIGGER_KEY), HotkeyIntent::Polish),
+        (HotKey::new(Some(mods), ASSIST_KEY), HotkeyIntent::Assist),
+    ];
+    Ok(Box::new(GlobalHotkey::new(bindings)?))
 }
 
 #[cfg(target_os = "macos")]

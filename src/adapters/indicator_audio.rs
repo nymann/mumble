@@ -116,6 +116,18 @@ pub fn play_index(i: usize) {
     let Some(&(_, path)) = SOUNDS.get(i) else {
         return;
     };
+    play_path(path);
+}
+
+/// Play the macOS "Basso" sound to cue an assistant-mode failure (server
+/// down, empty response, etc.). Same detached-afplay shape as `play_index`.
+pub fn play_error() {
+    play_path("/System/Library/Sounds/Basso.aiff");
+}
+
+/// Shared afplay spawner. Detached so we never block the orchestrator
+/// hot path; ignores all exit/IO errors (the cue is best-effort).
+fn play_path(path: &'static str) {
     thread::spawn(move || {
         let _ = Command::new("/usr/bin/afplay")
             .arg(path)

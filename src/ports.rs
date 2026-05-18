@@ -90,10 +90,23 @@ pub struct ProjectProfile {
     pub stop_sound: Option<String>,
 }
 
+/// What the user is asking mumble to do for this recording. Carried on
+/// every hotkey event so the orchestrator can route the transcript to
+/// the right post-processor (polish vs. assist).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyIntent {
+    /// Existing behavior: SelfCorrection (direct) or LLM rewrite of the
+    /// dictated text, then insert.
+    Polish,
+    /// New: treat the dictation as a request the LLM should fulfill;
+    /// insert the LLM's response.
+    Assist,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum HotkeyEvent {
-    Pressed,
-    Released,
+    Pressed { intent: HotkeyIntent },
+    Released { intent: HotkeyIntent },
 }
 
 /// Push-to-talk hotkey source. Implementations spawn whatever

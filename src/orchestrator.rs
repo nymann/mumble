@@ -6,14 +6,14 @@ use std::time::SystemTime;
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
-use crate::adapters::indicator_audio::{NO_OVERRIDE, SoundOverride};
+use crate::adapters::indicator_audio::{NO_OVERRIDE, SoundOverride, play_error};
 use crate::adapters::post_mode::Mode;
 use crate::config::name_to_index;
 use crate::metrics::compute_metrics;
 use crate::ports::{
     ActiveContext, ActiveContextProvider, AudioSource, FocusedTextReader, HotkeyEvent,
-    HotkeySource, MetricsSink, PostProcessor, ProjectProfile, RecordingIndicator, TextInserter,
-    Transcriber,
+    HotkeyIntent, HotkeySource, MetricsSink, PostProcessor, ProjectProfile, RecordingIndicator,
+    TextInserter, Transcriber,
 };
 use crate::training_log::TrainingLog;
 
@@ -21,7 +21,13 @@ pub struct Orchestrator {
     pub hotkey: Box<dyn HotkeySource>,
     pub audio: Box<dyn AudioSource>,
     pub transcriber: Box<dyn Transcriber>,
-    pub post: Box<dyn PostProcessor>,
+    /// Runs on `HotkeyIntent::Polish` recordings (existing behavior:
+    /// direct self-correction or LLM rewrite, picked by `ModePostProcessor`).
+    pub post_polish: Box<dyn PostProcessor>,
+    /// Runs on `HotkeyIntent::Assist` recordings (treat transcript as a
+    /// request, insert the LLM's response). Errors surface to the
+    /// orchestrator so we can play a failure cue and skip insertion.
+    pub post_assist: Box<dyn PostProcessor>,
     pub context: Box<dyn ActiveContextProvider>,
     pub inserter: Box<dyn TextInserter>,
     pub indicator: Box<dyn RecordingIndicator>,
@@ -95,7 +101,7 @@ impl Orchestrator {
 
         loop {
             match events.recv()? {
-                HotkeyEvent::Pressed => {
+                HotkeyEvent::Pressed { intent } => {
                     // Finalize any prior sample now that the user has moved on
                     // to the next recording. Whatever's in the focused field
                     // is their final answer.
@@ -121,14 +127,25 @@ impl Orchestrator {
                         }
                     };
                     self.indicator.start();
-                    info!("recording");
+                    info!(?intent, "recording");
 
                     // Block until released. Ignore any further Pressed events
-                    // (key auto-repeat) while recording.
+                    // (key auto-repeat) while recording. If the release
+                    // carries a different intent than the press, log and use
+                    // the press's intent (the recording was started for it).
                     loop {
                         match events.recv()? {
-                            HotkeyEvent::Released => break,
-                            HotkeyEvent::Pressed => {}
+                            HotkeyEvent::Released { intent: rel_intent } => {
+                                if rel_intent != intent {
+                                    warn!(
+                                        press = ?intent,
+                                        release = ?rel_intent,
+                                        "release intent mismatch; using press intent"
+                                    );
+                                }
+                                break;
+                            }
+                            HotkeyEvent::Pressed { .. } => {}
                         }
                     }
 
@@ -157,6 +174,9 @@ impl Orchestrator {
                         Ok(t) => t,
                         Err(err) => {
                             warn!(?err, "transcription failed");
+                            if intent == HotkeyIntent::Assist {
+                                play_error();
+                            }
                             continue;
                         }
                     };
@@ -170,59 +190,105 @@ impl Orchestrator {
                         sink.record(&m);
                     }
 
-                    let text = match self.post.process(transcript, &ctx) {
-                        Ok(t) => t,
-                        Err(err) => {
-                            warn!(?err, "post-processing failed");
-                            continue;
+                    // Intent routing: polish keeps existing fail-soft behavior
+                    // (warn + skip), assist surfaces failure via an audible
+                    // Basso cue so the user knows nothing was inserted.
+                    match intent {
+                        HotkeyIntent::Polish => {
+                            self.handle_polish(transcript, ctx, frame, &mut pending);
                         }
-                    };
-
-                    if text.trim().is_empty() {
-                        info!("empty transcript, nothing to insert");
-                        continue;
-                    }
-
-                    info!(text = %text, "inserting");
-                    if let Err(err) = self.inserter.insert(&text) {
-                        warn!(?err, "insertion failed");
-                        continue;
-                    }
-
-                    // Snapshot baseline immediately after insertion so any
-                    // user edit before the next press is detectable as a
-                    // diff. AX errors are non-fatal — we just won't log.
-                    let timestamp = SystemTime::now();
-                    let baseline_text = match self.text_reader.read() {
-                        Ok(v) => v,
-                        Err(err) => {
-                            warn!(?err, "ax read failed");
-                            None
-                        }
-                    };
-
-                    if let Some(log) = self.training.as_ref() {
-                        match log.save_audio(timestamp, &frame) {
-                            Ok(audio_wav_path) => {
-                                pending = Some(PendingSample {
-                                    audio_wav_path,
-                                    transcription: text,
-                                    baseline_text,
-                                    context: ctx,
-                                    timestamp,
-                                });
-                            }
-                            Err(err) => {
-                                warn!(?err, "training audio save failed");
-                            }
+                        HotkeyIntent::Assist => {
+                            self.handle_assist(transcript, ctx);
                         }
                     }
                 }
-                HotkeyEvent::Released => {
+                HotkeyEvent::Released { .. } => {
                     // Stray release (e.g., we were already idle). Ignore.
                 }
             }
         }
+    }
+
+    fn handle_polish(
+        &mut self,
+        transcript: crate::ports::Transcript,
+        ctx: ActiveContext,
+        frame: crate::ports::AudioFrame,
+        pending: &mut Option<PendingSample>,
+    ) {
+        let text = match self.post_polish.process(transcript, &ctx) {
+            Ok(t) => t,
+            Err(err) => {
+                warn!(?err, "post-processing failed");
+                return;
+            }
+        };
+
+        if text.trim().is_empty() {
+            info!("empty transcript, nothing to insert");
+            return;
+        }
+
+        info!(text = %text, "inserting");
+        if let Err(err) = self.inserter.insert(&text) {
+            warn!(?err, "insertion failed");
+            return;
+        }
+
+        // Snapshot baseline immediately after insertion so any user edit
+        // before the next press is detectable as a diff. AX errors are
+        // non-fatal — we just won't log.
+        let timestamp = SystemTime::now();
+        let baseline_text = match self.text_reader.read() {
+            Ok(v) => v,
+            Err(err) => {
+                warn!(?err, "ax read failed");
+                None
+            }
+        };
+
+        if let Some(log) = self.training.as_ref() {
+            match log.save_audio(timestamp, &frame) {
+                Ok(audio_wav_path) => {
+                    *pending = Some(PendingSample {
+                        audio_wav_path,
+                        transcription: text,
+                        baseline_text,
+                        context: ctx,
+                        timestamp,
+                    });
+                }
+                Err(err) => {
+                    warn!(?err, "training audio save failed");
+                }
+            }
+        }
+    }
+
+    fn handle_assist(&mut self, transcript: crate::ports::Transcript, ctx: ActiveContext) {
+        let text = match self.post_assist.process(transcript, &ctx) {
+            Ok(t) => t,
+            Err(err) => {
+                warn!(?err, "assist failed");
+                play_error();
+                return;
+            }
+        };
+
+        if text.trim().is_empty() {
+            warn!("assist returned empty response");
+            play_error();
+            return;
+        }
+
+        info!(text = %text, "inserting (assist)");
+        if let Err(err) = self.inserter.insert(&text) {
+            warn!(?err, "insertion failed");
+            play_error();
+        }
+        // Intentionally no baseline snapshot / training log: assistant
+        // output isn't a transcript-correction pair, so the diff metric
+        // would be meaningless.
     }
 
     /// Push resolved per-recording sound indices into the shared override.

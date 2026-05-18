@@ -137,6 +137,31 @@ key is missing or the API call fails, mumble logs a warning and
 inserts the original transcript — same fail-soft behavior as the
 local backend.
 
+### Assistant mode
+
+A second hotkey, **Hyper + K**, treats the dictation as a request to
+fulfill instead of text to polish. Hold Hyper + K, speak your request,
+release, and mumble inserts the LLM's response at the cursor.
+
+Example: dictating "write a quick out of office message I'm gone next
+week" inserts something like "I'm out of office next week and will
+respond to your message when I return."
+
+Internally this hits the same local `mlx_lm.server` backend as Rewrite
+mode (same `MUMBLE_LOCAL_URL` / `MUMBLE_LOCAL_MODEL` env vars), but with
+a different system prompt and few-shot anchors. mumble also injects a
+short context line on every request — today's UTC date, the active app's
+bundle id, and the active project's name (if any) — so the model can
+ground time-sensitive or context-sensitive requests.
+
+Failure semantics differ from Rewrite mode: there's no useful fallback
+for assistant output, so any failure (server down, empty response,
+network error) inserts **nothing** and plays the macOS "Basso" sound
+after the normal stop cue, so you know the press wasn't silent.
+
+The existing Hyper + J behavior (polish / rewrite) is unchanged — the
+two hotkeys are independent.
+
 ### Project context
 
 mumble looks for a `.mumble.toml` in the frontmost app's working
@@ -186,8 +211,17 @@ a path and write `press` / `release` lines to it:
 ```sh
 MUMBLE_FIFO=/tmp/mumble.fifo cargo run --release
 # in another shell:
-echo press   > /tmp/mumble.fifo   # speak now
+echo press   > /tmp/mumble.fifo   # speak now (polish path, like Hyper+J)
 echo release > /tmp/mumble.fifo   # transcribe + insert
+```
+
+Bare `press` / `release` default to the polish path (Hyper+J behavior).
+To trigger assistant mode (Hyper+K behavior), use the `:assist` suffix.
+The `:polish` aliases exist for symmetry.
+
+```sh
+echo press:assist  > /tmp/mumble.fifo   # speak now (assist path)
+echo release:assist > /tmp/mumble.fifo  # transcribe + ask LLM + insert
 ```
 
 ### Metrics

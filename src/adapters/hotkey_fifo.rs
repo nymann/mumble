@@ -7,16 +7,30 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use tracing::{info, warn};
 
-use crate::ports::{HotkeyEvent, HotkeySource};
+use crate::ports::{HotkeyEvent, HotkeyIntent, HotkeySource};
 
 /// Debug/headless hotkey source: reads `press` / `release` lines from
 /// a named pipe (FIFO). Useful when the real hotkey path is broken
 /// (e.g. macOS TCC won't deliver events to rdev).
 ///
+/// Recognized commands (lowercased, trimmed):
+///
+/// | Line | Intent |
+/// |---|---|
+/// | `press`, `down`, `p`, `press:polish` | `HotkeyIntent::Polish` press |
+/// | `release`, `up`, `r`, `release:polish` | `HotkeyIntent::Polish` release |
+/// | `press:assist` | `HotkeyIntent::Assist` press |
+/// | `release:assist` | `HotkeyIntent::Assist` release |
+///
+/// Bare `press` / `release` default to Polish so existing scripts keep
+/// working. The `:polish` aliases exist for symmetry with `:assist`.
+///
 /// Usage from a shell:
 /// ```sh
-/// echo press   > /tmp/mumble.fifo
-/// echo release > /tmp/mumble.fifo
+/// echo press         > /tmp/mumble.fifo      # polish press
+/// echo release       > /tmp/mumble.fifo      # polish release
+/// echo press:assist  > /tmp/mumble.fifo      # assist press
+/// echo release:assist > /tmp/mumble.fifo     # assist release
 /// ```
 pub struct FifoHotkey {
     rx: Receiver<HotkeyEvent>,
@@ -105,12 +119,16 @@ fn run_reader(path: PathBuf, tx: Sender<HotkeyEvent>) {
                 }
             };
             let cmd = line.trim().to_ascii_lowercase();
-            let evt = match cmd.as_str() {
-                "press" | "down" | "p" => HotkeyEvent::Pressed,
-                "release" | "up" | "r" => HotkeyEvent::Released,
-                "" => continue,
-                other => {
-                    warn!(cmd = %other, "fifo: unknown command (expected press/release)");
+            if cmd.is_empty() {
+                continue;
+            }
+            let evt = match parse_command(&cmd) {
+                Some(e) => e,
+                None => {
+                    warn!(
+                        cmd = %cmd,
+                        "fifo: unknown command (expected press[:polish|:assist] / release[:polish|:assist])"
+                    );
                     continue;
                 }
             };
@@ -118,5 +136,74 @@ fn run_reader(path: PathBuf, tx: Sender<HotkeyEvent>) {
                 return;
             }
         }
+    }
+}
+
+/// Map a normalized (trimmed + lowercased) FIFO line to a `HotkeyEvent`.
+/// Returns `None` for unknown commands so the reader can warn and skip.
+fn parse_command(cmd: &str) -> Option<HotkeyEvent> {
+    match cmd {
+        "press" | "down" | "p" | "press:polish" => {
+            Some(HotkeyEvent::Pressed { intent: HotkeyIntent::Polish })
+        }
+        "release" | "up" | "r" | "release:polish" => {
+            Some(HotkeyEvent::Released { intent: HotkeyIntent::Polish })
+        }
+        "press:assist" => Some(HotkeyEvent::Pressed { intent: HotkeyIntent::Assist }),
+        "release:assist" => Some(HotkeyEvent::Released { intent: HotkeyIntent::Assist }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn intent_of(evt: HotkeyEvent) -> (bool, HotkeyIntent) {
+        match evt {
+            HotkeyEvent::Pressed { intent } => (true, intent),
+            HotkeyEvent::Released { intent } => (false, intent),
+        }
+    }
+
+    #[test]
+    fn bare_press_release_default_to_polish() {
+        assert_eq!(intent_of(parse_command("press").unwrap()), (true, HotkeyIntent::Polish));
+        assert_eq!(intent_of(parse_command("release").unwrap()), (false, HotkeyIntent::Polish));
+        assert_eq!(intent_of(parse_command("down").unwrap()), (true, HotkeyIntent::Polish));
+        assert_eq!(intent_of(parse_command("up").unwrap()), (false, HotkeyIntent::Polish));
+        assert_eq!(intent_of(parse_command("p").unwrap()), (true, HotkeyIntent::Polish));
+        assert_eq!(intent_of(parse_command("r").unwrap()), (false, HotkeyIntent::Polish));
+    }
+
+    #[test]
+    fn explicit_polish_aliases() {
+        assert_eq!(
+            intent_of(parse_command("press:polish").unwrap()),
+            (true, HotkeyIntent::Polish)
+        );
+        assert_eq!(
+            intent_of(parse_command("release:polish").unwrap()),
+            (false, HotkeyIntent::Polish)
+        );
+    }
+
+    #[test]
+    fn assist_commands_tag_assist_intent() {
+        assert_eq!(
+            intent_of(parse_command("press:assist").unwrap()),
+            (true, HotkeyIntent::Assist)
+        );
+        assert_eq!(
+            intent_of(parse_command("release:assist").unwrap()),
+            (false, HotkeyIntent::Assist)
+        );
+    }
+
+    #[test]
+    fn unknown_command_returns_none() {
+        assert!(parse_command("bogus").is_none());
+        assert!(parse_command("press:weird").is_none());
+        assert!(parse_command("PRESS").is_none()); // caller is responsible for lowercasing
     }
 }
