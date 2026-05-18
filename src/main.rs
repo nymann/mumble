@@ -1,11 +1,12 @@
 mod adapters;
+mod config;
 mod orchestrator;
 mod ports;
 mod training_log;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::thread;
 
 use anyhow::{Context, Result};
@@ -25,6 +26,7 @@ use crate::adapters::{
     post_rewrite_anthropic::AnthropicRewriteProcessor,
     transcribe_parakeet::ParakeetTranscriber,
 };
+use crate::config::Config;
 use crate::orchestrator::Orchestrator;
 use crate::ports::{ActiveContextProvider, FocusedTextReader, HotkeySource, RecordingIndicator};
 use crate::training_log::TrainingLog;
@@ -54,8 +56,22 @@ fn main() -> Result<()> {
     // bar polls it.
     let recording_state = Arc::new(AtomicBool::new(false));
     // Shared sound selection: the orchestrator reads it (for cues), the
-    // menu writes it (when the user picks a different sound).
-    let sound_config = Arc::new(SoundConfig::default());
+    // menu writes it (when the user picks a different sound). Seeded
+    // from the persisted on-disk config, falling back to defaults.
+    let persisted = Config::load();
+    let defaults = SoundConfig::default();
+    let start_idx = Config::resolve_index(
+        &persisted.start_sound,
+        defaults.start_index.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let stop_idx = Config::resolve_index(
+        &persisted.stop_sound,
+        defaults.stop_index.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let sound_config = Arc::new(SoundConfig {
+        start_index: AtomicUsize::new(start_idx),
+        stop_index: AtomicUsize::new(stop_idx),
+    });
     // Shared post-processing mode: the orchestrator reads it (every press),
     // the menu writes it (when the user toggles Rewrite mode).
     let mode = shared_mode(initial_mode());

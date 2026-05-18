@@ -14,6 +14,7 @@ use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString, N
 
 use crate::adapters::indicator_audio::{SOUNDS, SoundConfig, play_index};
 use crate::adapters::post_mode::{Mode, SharedMode};
+use crate::config::{Config, index_to_name};
 use crate::ports::RecordingIndicator;
 
 /// Thread-safe handle the orchestrator holds. Flips an `AtomicBool`
@@ -107,6 +108,17 @@ declare_class!(
             }
 
             play_index(idx);
+
+            // Persist both names so the choice survives restarts. Best
+            // effort — failures inside `Config::save` are logged.
+            let cfg = &self.ivars().config;
+            let start = index_to_name(cfg.start_index.load(Ordering::Acquire))
+                .unwrap_or("Tink")
+                .to_string();
+            let stop = index_to_name(cfg.stop_index.load(Ordering::Acquire))
+                .unwrap_or("Pop")
+                .to_string();
+            std::thread::spawn(move || Config::save(&start, &stop));
         }
 
         #[method(modeToggleClicked:)]
