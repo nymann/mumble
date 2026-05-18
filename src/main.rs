@@ -19,7 +19,7 @@ use crate::adapters::{
     audio_cpal::CpalDefaultMic,
     hotkey_fifo::FifoHotkey,
     hotkey_global::GlobalHotkey,
-    indicator_audio::{AudioCueIndicator, SoundConfig},
+    indicator_audio::{AudioCueIndicator, SoundConfig, SoundOverride},
     indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
     metrics_jsonl::JsonlMetricsSink,
@@ -80,6 +80,12 @@ fn main() -> Result<()> {
     // the menu writes it (when the user toggles Rewrite mode).
     let mode = shared_mode(initial_mode());
 
+    // Shared per-recording sound override: the orchestrator sets it from
+    // the active project profile just before each cue, and clears it after.
+    // The indicator reads it first and falls back to `sound_config` when
+    // unset, so menu picks remain the default outside any project.
+    let sound_override = Arc::new(SoundOverride::default());
+
     let training = match TrainingLog::new() {
         Ok(t) => t,
         Err(err) => {
@@ -110,10 +116,15 @@ fn main() -> Result<()> {
         post: Box::new(post),
         context: active_context_provider(),
         inserter: Box::new(EnigoTyper::new()?),
-        indicator: build_indicator(recording_state.clone(), sound_config.clone()),
+        indicator: build_indicator(
+            recording_state.clone(),
+            sound_config.clone(),
+            sound_override.clone(),
+        ),
         text_reader: focused_text_reader(),
         training,
         metrics,
+        sound_override,
     };
 
     // The orchestrator runs on a worker thread so the main thread is
@@ -157,10 +168,11 @@ fn build_hotkey() -> Result<Box<dyn HotkeySource>> {
 fn build_indicator(
     state: Arc<AtomicBool>,
     sound_config: Arc<SoundConfig>,
+    sound_override: Arc<SoundOverride>,
 ) -> Box<dyn RecordingIndicator> {
     use crate::adapters::indicator_menubar::MenuBarIndicator;
     Box::new(CompositeIndicator::new(vec![
-        Box::new(AudioCueIndicator::new(sound_config)),
+        Box::new(AudioCueIndicator::new(sound_config, sound_override)),
         Box::new(MenuBarIndicator::new(state)),
     ]))
 }
@@ -169,9 +181,10 @@ fn build_indicator(
 fn build_indicator(
     _state: Arc<AtomicBool>,
     sound_config: Arc<SoundConfig>,
+    sound_override: Arc<SoundOverride>,
 ) -> Box<dyn RecordingIndicator> {
     Box::new(CompositeIndicator::new(vec![Box::new(
-        AudioCueIndicator::new(sound_config),
+        AudioCueIndicator::new(sound_config, sound_override),
     )]))
 }
 

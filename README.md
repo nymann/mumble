@@ -122,11 +122,21 @@ name = "mumble"
 vocabulary = ["rdev", "objc2", "Parakeet", "Carbon"]
 # Per-project system-prompt addendum for the Anthropic rewrite adapter.
 rewrite_hint = "Code for a Rust + macOS press-to-talk tool."
+# Per-recording overrides applied while inside this project. Each is
+# optional — keys the project doesn't set fall through to the menu
+# defaults; keys it does set win for that recording only.
+mode = "rewrite"        # "direct" | "rewrite"
+start_sound = "Glass"   # any name from the menu's Start sound list
+stop_sound  = "Bottle"  # any name from the menu's Stop sound list
 ```
 
-All fields are optional; an empty `.mumble.toml` is valid. For now the
-profile is only parsed and carried — the rewrite adapter and a future
-vocab-biasing post-processor will start consuming it.
+All fields are optional; an empty `.mumble.toml` is valid. Resolution
+rule: for each press, the active project's `mode` / `start_sound` /
+`stop_sound` take precedence if present and valid (known mode value,
+known sound name). Anything missing or unrecognized falls back to the
+global menu toggle / `SoundConfig`. Move outside the project and the
+global settings apply again — the override is per-recording, never
+written to disk.
 
 ### Debug / headless trigger
 
@@ -168,13 +178,9 @@ Per-line schema:
 
 ## Not yet built (each is one new adapter)
 
-- **Self-correction cleanup** — replace `NoOpPostProcessor` with
-  an adapter that detects "scratch that", "I didn't mean that",
-  "no wait", etc. and rewrites the transcript.
-- **Prompt-rewrite mode** — add a mode selector on the
-  orchestrator (e.g., a second hotkey). In rewrite mode, the
-  `PostProcessor` calls an LLM with the project context to turn
-  spoken input into a polished prompt before insertion.
+- **Vocab-biasing post-processor** — apply each project's
+  `vocabulary` list as token-replacement hints over the raw
+  transcript before insertion.
 
 ## Why Rust and not Swift / Python
 

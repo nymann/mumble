@@ -380,6 +380,48 @@ rewrite_hint = "Code for a Rust + macOS tool."
     }
 
     #[test]
+    fn parses_override_keys() {
+        let dir = tempdir();
+        let path = dir.join(".mumble.toml");
+        fs::write(
+            &path,
+            r#"
+name = "mumble"
+mode = "rewrite"
+start_sound = "Glass"
+stop_sound = "Bottle"
+"#,
+        )
+        .unwrap();
+        let profile = load_profile(&path, &dir).expect("profile loads");
+        assert_eq!(profile.mode.as_deref(), Some("rewrite"));
+        assert_eq!(profile.start_sound.as_deref(), Some("Glass"));
+        assert_eq!(profile.stop_sound.as_deref(), Some("Bottle"));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn invalid_mode_is_carried_through_for_caller_to_reject() {
+        // TOML parsing accepts any string; validation happens at the
+        // orchestrator. The profile loads cleanly so the rest of the
+        // settings still apply.
+        let dir = tempdir();
+        let path = dir.join(".mumble.toml");
+        fs::write(
+            &path,
+            r#"
+mode = "bogus"
+start_sound = "Glass"
+"#,
+        )
+        .unwrap();
+        let profile = load_profile(&path, &dir).expect("profile loads");
+        assert_eq!(profile.mode.as_deref(), Some("bogus"));
+        assert_eq!(profile.start_sound.as_deref(), Some("Glass"));
+        cleanup(&dir);
+    }
+
+    #[test]
     fn empty_profile_is_valid() {
         let dir = tempdir();
         let path = dir.join(".mumble.toml");
@@ -388,6 +430,9 @@ rewrite_hint = "Code for a Rust + macOS tool."
         assert!(profile.name.is_none());
         assert!(profile.vocabulary.is_empty());
         assert!(profile.rewrite_hint.is_none());
+        assert!(profile.mode.is_none());
+        assert!(profile.start_sound.is_none());
+        assert!(profile.stop_sound.is_none());
         cleanup(&dir);
     }
 

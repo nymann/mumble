@@ -25,6 +25,7 @@ impl ActiveContextProvider for NsWorkspaceContext {
             bundle_id,
             app_name,
             project: None,
+            effective_mode: None,
         })
     }
 }

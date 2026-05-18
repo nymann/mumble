@@ -57,6 +57,12 @@ pub struct ActiveContext {
     /// frontmost app's working directory. `None` when no working dir is
     /// resolvable or no profile is found.
     pub project: Option<ProjectProfile>,
+    /// Resolved mode for this recording. The orchestrator computes this
+    /// before calling the post-processor: project override (if valid) wins,
+    /// otherwise the global menu toggle applies. `None` means "no override
+    /// resolved — fall back to whatever the consumer's default source is"
+    /// (kept stringly/u8-y here so the `Mode` enum doesn't leak into ports).
+    pub effective_mode: Option<u8>,
 }
 
 /// Parsed `.mumble.toml`. `root` is the directory containing the file;
@@ -74,6 +80,14 @@ pub struct ProjectProfile {
     #[serde(default)]
     pub vocabulary: Vec<String>,
     pub rewrite_hint: Option<String>,
+    /// `"direct"` or `"rewrite"`. Held stringly to avoid pulling the
+    /// post-processor's `Mode` enum into the port layer; resolved (and
+    /// validated) at the orchestrator boundary.
+    pub mode: Option<String>,
+    /// Sound name from `SOUNDS`; resolved to an index at the orchestrator
+    /// boundary. Unknown names silently fall back to the global toggle.
+    pub start_sound: Option<String>,
+    pub stop_sound: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
