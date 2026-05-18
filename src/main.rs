@@ -24,7 +24,9 @@ use crate::adapters::{
     indicator_audio::{AudioCueIndicator, SoundConfig, SoundOverride},
     indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
+    metrics_composite::CompositeMetricsSink,
     metrics_jsonl::JsonlMetricsSink,
+    metrics_prometheus::PrometheusMetricsSink,
     post_assist::AssistantPostProcessor,
     post_correction::SelfCorrectionPostProcessor,
     post_mode::{Mode, ModePostProcessor, SharedMode, shared_mode},
@@ -107,14 +109,7 @@ fn main() -> Result<()> {
         }
     };
 
-    let metrics: Option<Box<dyn MetricsSink>> = match JsonlMetricsSink::new() {
-        Ok(Some(s)) => Some(Box::new(s)),
-        Ok(None) => None,
-        Err(err) => {
-            tracing::warn!(?err, "metrics sink disabled");
-            None
-        }
-    };
+    let metrics = build_metrics_sink();
 
     let post_polish = ModePostProcessor::new(
         mode.clone(),
@@ -157,6 +152,26 @@ fn main() -> Result<()> {
         })?;
 
     run_main_event_loop(recording_state, sound_config, mode)
+}
+
+/// Compose the metrics sinks (JSONL + Prometheus). Each is best-effort:
+/// failures warn and are dropped from the composite; if both fail the
+/// orchestrator gets `None` and metrics are disabled, same as before.
+fn build_metrics_sink() -> Option<Box<dyn MetricsSink>> {
+    let mut sinks: Vec<Box<dyn MetricsSink>> = Vec::new();
+    match JsonlMetricsSink::new() {
+        Ok(Some(s)) => sinks.push(Box::new(s)),
+        Ok(None) => {}
+        Err(err) => tracing::warn!(?err, "jsonl metrics sink disabled"),
+    }
+    match PrometheusMetricsSink::new() {
+        Ok(s) => sinks.push(Box::new(s)),
+        Err(err) => tracing::warn!(?err, "prometheus metrics sink disabled"),
+    }
+    if sinks.is_empty() {
+        return None;
+    }
+    Some(Box::new(CompositeMetricsSink::new(sinks)))
 }
 
 /// Assemble the tool registry handed to the assistant adapter. The

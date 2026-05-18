@@ -33,6 +33,9 @@ transcribe-rs = { version = "0.3.8", features = ["onnx"] }
 enigo = "0.3"
 global-hotkey = "0.8"
 
+prometheus = "0.13"
+tiny_http = "0.12"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"
 objc2-app-kit = { version = "0.2", features = [

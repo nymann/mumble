@@ -291,6 +291,30 @@ Per-line schema:
 | `restart_count` | Consecutive identical-token pairs after lowercasing + stripping punctuation (e.g., "the the cat" → 1). |
 | `app_bundle_id`, `app_name` | Active foreground app at recording time. |
 
+### Metrics: Prometheus + Grafana
+
+In parallel with the JSONL sink, mumble exposes the same per-recording
+stats as Prometheus counters/histograms over HTTP. Both sinks run on
+every recording; either one can fail (port in use, no `$HOME`) without
+affecting the other.
+
+- Endpoint: `http://127.0.0.1:9091/metrics`
+- Bind override: `MUMBLE_METRICS_ADDR` (default `127.0.0.1:9091`)
+
+A ready-to-run Prometheus + Grafana stack lives under `observability/`:
+
+```sh
+cd observability
+podman compose up -d            # or: docker compose up -d
+# Grafana:    http://127.0.0.1:3000   (anonymous admin, dashboard pre-loaded)
+# Prometheus: http://127.0.0.1:9090
+```
+
+See `observability/README.md` for the full walkthrough (volumes,
+`host.containers.internal` quirks on older Podman, etc.). The provisioned
+Grafana dashboard ("mumble") covers recordings/day, WPM p50/p95, pause
+ratio, filler density, and recordings broken out by app.
+
 ### Stats dashboard
 
 A second binary, `mumble-stats`, renders the JSONL metrics file
