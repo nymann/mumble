@@ -1,6 +1,7 @@
 mod adapters;
 mod orchestrator;
 mod ports;
+mod training_log;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +24,8 @@ use crate::adapters::{
     transcribe_parakeet::ParakeetTranscriber,
 };
 use crate::orchestrator::Orchestrator;
-use crate::ports::{ActiveContextProvider, HotkeySource, RecordingIndicator};
+use crate::ports::{ActiveContextProvider, FocusedTextReader, HotkeySource, RecordingIndicator};
+use crate::training_log::TrainingLog;
 
 /// Push-to-talk: Hyper (⌃⌥⇧⌘, emitted by the CAPS helper when Caps
 /// Lock is held) + J. Registered via Carbon's `RegisterEventHotKey`.
@@ -53,6 +55,14 @@ fn main() -> Result<()> {
     // menu writes it (when the user picks a different sound).
     let sound_config = Arc::new(SoundConfig::default());
 
+    let training = match TrainingLog::new() {
+        Ok(t) => t,
+        Err(err) => {
+            tracing::warn!(?err, "training log disabled");
+            None
+        }
+    };
+
     let orch = Orchestrator {
         hotkey: build_hotkey()?,
         audio: Box::new(CpalDefaultMic::new()?),
@@ -61,6 +71,8 @@ fn main() -> Result<()> {
         context: active_context_provider(),
         inserter: Box::new(EnigoTyper::new()?),
         indicator: build_indicator(recording_state.clone(), sound_config.clone()),
+        text_reader: focused_text_reader(),
+        training,
     };
 
     // The orchestrator runs on a worker thread so the main thread is
@@ -155,6 +167,23 @@ fn active_context_provider() -> Box<dyn ActiveContextProvider> {
     impl ActiveContextProvider for Null {
         fn current(&self) -> anyhow::Result<ActiveContext> {
             Ok(ActiveContext::default())
+        }
+    }
+    Box::new(Null)
+}
+
+#[cfg(target_os = "macos")]
+fn focused_text_reader() -> Box<dyn FocusedTextReader> {
+    use crate::adapters::text_reader_ax::AxFocusedTextReader;
+    Box::new(AxFocusedTextReader::new())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn focused_text_reader() -> Box<dyn FocusedTextReader> {
+    struct Null;
+    impl FocusedTextReader for Null {
+        fn read(&self) -> anyhow::Result<Option<String>> {
+            Ok(None)
         }
     }
     Box::new(Null)

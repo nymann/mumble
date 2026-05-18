@@ -89,3 +89,11 @@ pub trait RecordingIndicator: Send {
     fn start(&self);
     fn stop(&self);
 }
+
+/// Reads the value of the currently focused text element via macOS
+/// Accessibility. `Ok(None)` means no text element is focused or the
+/// app doesn't expose its value via AX. Used to capture user-applied
+/// corrections to inserted text as fine-tuning samples.
+pub trait FocusedTextReader: Send {
+    fn read(&self) -> Result<Option<String>>;
+}

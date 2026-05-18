@@ -10,5 +10,7 @@ pub mod transcribe_parakeet;
 pub mod context_nsworkspace;
 #[cfg(target_os = "macos")]
 pub mod indicator_menubar;
+#[cfg(target_os = "macos")]
+pub mod text_reader_ax;
 
 pub mod insert_enigo;
