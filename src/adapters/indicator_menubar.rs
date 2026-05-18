@@ -13,6 +13,7 @@ use objc2_app_kit::{
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString, NSTimer};
 
 use crate::adapters::indicator_audio::{SOUNDS, SoundConfig, play_index};
+use crate::adapters::post_mode::{Mode, SharedMode};
 use crate::ports::RecordingIndicator;
 
 /// Thread-safe handle the orchestrator holds. Flips an `AtomicBool`
@@ -54,6 +55,8 @@ pub struct MenuIvars {
     idle_title: Retained<NSString>,
     recording_title: Retained<NSString>,
     last_recording: Cell<bool>,
+    mode: SharedMode,
+    mode_item: Retained<NSMenuItem>,
 }
 
 declare_class!(
@@ -104,6 +107,23 @@ declare_class!(
             }
 
             play_index(idx);
+        }
+
+        #[method(modeToggleClicked:)]
+        fn mode_toggle_clicked(&self, _sender: &NSMenuItem) {
+            let ivars = self.ivars();
+            let current = Mode::from_u8(ivars.mode.load(Ordering::Acquire));
+            let next = match current {
+                Mode::Direct => Mode::Rewrite,
+                Mode::Rewrite => Mode::Direct,
+            };
+            ivars.mode.store(next as u8, Ordering::Release);
+            let state = if next == Mode::Rewrite {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            };
+            unsafe { ivars.mode_item.setState(state) };
         }
 
         #[method(quitClicked:)]
@@ -178,6 +198,7 @@ impl MenuBar {
     pub fn install(
         state: Arc<AtomicBool>,
         config: Arc<SoundConfig>,
+        mode: SharedMode,
         mtm: MainThreadMarker,
     ) -> Result<Self> {
         let app = NSApplication::sharedApplication(mtm);
@@ -196,6 +217,17 @@ impl MenuBar {
         let start_submenu = NSMenu::new(mtm);
         let stop_submenu = NSMenu::new(mtm);
 
+        // Built up-front so it can be stored in ivars; wired into the
+        // menu and given target/action below.
+        let mode_item = NSMenuItem::new(mtm);
+        unsafe { mode_item.setTitle(&NSString::from_str("Rewrite mode")) };
+        let mode_state = if Mode::from_u8(mode.load(Ordering::Acquire)) == Mode::Rewrite {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        };
+        unsafe { mode_item.setState(mode_state) };
+
         let target = MumbleMenuTarget::new(
             mtm,
             MenuIvars {
@@ -207,9 +239,14 @@ impl MenuBar {
                 idle_title,
                 recording_title,
                 last_recording: Cell::new(false),
+                mode,
+                mode_item: mode_item.clone(),
             },
         );
         let target_obj: &AnyObject = &target;
+
+        unsafe { mode_item.setTarget(Some(target_obj)) };
+        unsafe { mode_item.setAction(Some(sel!(modeToggleClicked:))) };
 
         let start_idx = config.start_index.load(Ordering::Acquire);
         let stop_idx = config.stop_index.load(Ordering::Acquire);
@@ -227,6 +264,8 @@ impl MenuBar {
         stop_label.setSubmenu(Some(&stop_submenu));
         menu.addItem(&stop_label);
 
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&mode_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
         let quit = NSMenuItem::new(mtm);

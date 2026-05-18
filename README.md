@@ -79,6 +79,25 @@ containing `⌃⌘Q` — including Hyper+Q — locks the screen.)
 To change the hotkey, edit `TRIGGER_KEY` and the modifier set in
 `build_hotkey` in `src/main.rs`.
 
+### Rewrite mode
+
+mumble has two post-processing modes:
+
+- **Direct** (default) — runs the heuristic self-correction cleanup
+  ("scratch that", "I meant", etc.) and inserts the transcript as-is.
+- **Rewrite** — sends the transcript to Anthropic's Messages API
+  (`claude-sonnet-4-6`) to turn rambling dictation into a polished
+  prompt before insertion. Useful when dictating prompts to Claude
+  Code, ChatGPT, etc.
+
+Toggle at runtime via the **Rewrite mode** item in the menu-bar menu
+(checked when active). Set the default at startup with
+`MUMBLE_MODE=rewrite|direct` (default `direct`).
+
+Rewrite mode requires `ANTHROPIC_API_KEY` to be set. If the key is
+missing or the API call fails, mumble logs a warning and inserts the
+original transcript — you're never blocked.
+
 ### Debug / headless trigger
 
 When you don't want to go through the hotkey path (e.g. testing the

@@ -4,7 +4,9 @@ pub mod hotkey_global;
 pub mod indicator_audio;
 pub mod indicator_composite;
 pub mod post_correction;
+pub mod post_mode;
 pub mod post_noop;
+pub mod post_rewrite_anthropic;
 pub mod transcribe_parakeet;
 
 #[cfg(target_os = "macos")]

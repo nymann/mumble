@@ -21,6 +21,8 @@ use crate::adapters::{
     indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
     post_correction::SelfCorrectionPostProcessor,
+    post_mode::{Mode, ModePostProcessor, SharedMode, shared_mode},
+    post_rewrite_anthropic::AnthropicRewriteProcessor,
     transcribe_parakeet::ParakeetTranscriber,
 };
 use crate::orchestrator::Orchestrator;
@@ -54,6 +56,9 @@ fn main() -> Result<()> {
     // Shared sound selection: the orchestrator reads it (for cues), the
     // menu writes it (when the user picks a different sound).
     let sound_config = Arc::new(SoundConfig::default());
+    // Shared post-processing mode: the orchestrator reads it (every press),
+    // the menu writes it (when the user toggles Rewrite mode).
+    let mode = shared_mode(initial_mode());
 
     let training = match TrainingLog::new() {
         Ok(t) => t,
@@ -63,11 +68,17 @@ fn main() -> Result<()> {
         }
     };
 
+    let post = ModePostProcessor::new(
+        mode.clone(),
+        Box::new(SelfCorrectionPostProcessor),
+        Box::new(AnthropicRewriteProcessor::new()),
+    );
+
     let orch = Orchestrator {
         hotkey: build_hotkey()?,
         audio: Box::new(CpalDefaultMic::new()?),
         transcriber: Box::new(ParakeetTranscriber::load(model_dir)?),
-        post: Box::new(SelfCorrectionPostProcessor),
+        post: Box::new(post),
         context: active_context_provider(),
         inserter: Box::new(EnigoTyper::new()?),
         indicator: build_indicator(recording_state.clone(), sound_config.clone()),
@@ -86,7 +97,22 @@ fn main() -> Result<()> {
             }
         })?;
 
-    run_main_event_loop(recording_state, sound_config)
+    run_main_event_loop(recording_state, sound_config, mode)
+}
+
+/// Seed the runtime mode from `MUMBLE_MODE`. Unknown values warn and
+/// fall back to `Direct` so the user is never surprised by silent typos.
+fn initial_mode() -> Mode {
+    match std::env::var("MUMBLE_MODE") {
+        Ok(raw) => match Mode::parse(&raw) {
+            Some(m) => m,
+            None => {
+                tracing::warn!(value = %raw, "invalid MUMBLE_MODE, falling back to direct");
+                Mode::Direct
+            }
+        },
+        Err(_) => Mode::Direct,
+    }
 }
 
 fn build_hotkey() -> Result<Box<dyn HotkeySource>> {
@@ -120,17 +146,25 @@ fn build_indicator(
 }
 
 #[cfg(target_os = "macos")]
-fn run_main_event_loop(state: Arc<AtomicBool>, sound_config: Arc<SoundConfig>) -> Result<()> {
+fn run_main_event_loop(
+    state: Arc<AtomicBool>,
+    sound_config: Arc<SoundConfig>,
+    mode: SharedMode,
+) -> Result<()> {
     use crate::adapters::indicator_menubar::MenuBar;
     use objc2_foundation::MainThreadMarker;
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| anyhow::anyhow!("must be called from the main thread"))?;
-    let menu_bar = MenuBar::install(state, sound_config, mtm)?;
+    let menu_bar = MenuBar::install(state, sound_config, mode, mtm)?;
     menu_bar.run();
 }
 
 #[cfg(not(target_os = "macos"))]
-fn run_main_event_loop(_state: Arc<AtomicBool>, _sound_config: Arc<SoundConfig>) -> Result<()> {
+fn run_main_event_loop(
+    _state: Arc<AtomicBool>,
+    _sound_config: Arc<SoundConfig>,
+    _mode: SharedMode,
+) -> Result<()> {
     // No menu bar on non-macOS; just park forever so the worker thread
     // keeps running.
     loop {
