@@ -23,7 +23,7 @@ use anyhow::{Context, Result, anyhow};
 use tracing_subscriber::EnvFilter;
 
 use crate::date_util::{DayNum, day_num, parse_ymd};
-use crate::stats_report::{aggregate, load_records, render_html};
+use crate::stats_report::{Status, aggregate, load_records, render_html_with_status};
 
 /// Default lookback window when `--since` isn't given.
 const DEFAULT_WINDOW_DAYS: i64 = 30;
@@ -65,7 +65,8 @@ fn main() -> Result<()> {
     let records = load_records(&metrics_dir, since, until)
         .with_context(|| format!("read metrics dir {}", metrics_dir.display()))?;
     let agg = aggregate(&records, since, until);
-    let html = render_html(&agg, now);
+    let status = build_status(&metrics_dir);
+    let html = render_html_with_status(&agg, &status, now);
 
     let out_path = args
         .out
@@ -81,6 +82,50 @@ fn main() -> Result<()> {
         println!("{}", out_path.display());
     }
     Ok(())
+}
+
+/// Build a runtime status snapshot for the "Setup" panel: app version,
+/// active LLM model/endpoint (env vars or defaults), a quick reachability
+/// probe of the LLM server, the documented hotkeys, and the data paths.
+fn build_status(metrics_dir: &std::path::Path) -> Status {
+    const DEFAULT_LLM_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
+    const DEFAULT_LLM_MODEL: &str = "mlx-community/Qwen3.5-4B-MLX-4bit";
+
+    let llm_model = std::env::var("MUMBLE_LOCAL_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_LLM_MODEL.to_string());
+    let llm_endpoint = std::env::var("MUMBLE_LOCAL_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_LLM_URL.to_string());
+
+    // Probe the server's /v1/models with a 2s timeout. Strip the chat
+    // path off the configured endpoint to hit the right verb.
+    let probe_url = llm_endpoint
+        .split_once("/v1/")
+        .map(|(base, _)| format!("{base}/v1/models"))
+        .unwrap_or_else(|| format!("{llm_endpoint}/v1/models"));
+    let llm_reachable = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()
+        .and_then(|c| c.get(&probe_url).send().ok())
+        .map(|r| r.status().is_success());
+
+    let training_dir = metrics_dir
+        .parent()
+        .map(|p| p.join("training").display().to_string());
+    Status {
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        llm_model: Some(llm_model),
+        llm_endpoint: Some(llm_endpoint),
+        llm_reachable,
+        polish_hotkey: Some("Hyper (⌃⌥⇧⌘) + J".to_string()),
+        assist_hotkey: Some("Hyper (⌃⌥⇧⌘) + K".to_string()),
+        training_dir,
+        metrics_dir: Some(metrics_dir.display().to_string()),
+    }
 }
 
 /// Parse the three documented flags out of a token stream. No `clap`,
@@ -246,7 +291,7 @@ mod tests {
         let until = parse_ymd("2026-05-17").unwrap();
         let records = load_records(&metrics, since, until).unwrap();
         let agg = aggregate(&records, since, until);
-        let html = render_html(&agg, UNIX_EPOCH);
+        let html = crate::stats_report::render_html(&agg, UNIX_EPOCH);
         fs::write(&out, &html).unwrap();
 
         let written = fs::read_to_string(&out).unwrap();
