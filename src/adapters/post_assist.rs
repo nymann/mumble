@@ -216,6 +216,8 @@ fn assistant_tool_call_message(content: &str, calls: &[ToolCall]) -> Value {
 /// Compose the runtime system prompt: the static instruction plus a
 /// freshly-built context line (today's UTC date + active app/project)
 /// so the model can ground time-sensitive requests in the current day.
+/// Location comes from `$MUMBLE_LOCATION` if set; used by the model as
+/// the default for weather/time tools when the user doesn't name one.
 fn build_system_prompt(now: SystemTime, ctx: &ActiveContext) -> String {
     let date = ymd(now);
     let app = ctx.bundle_id.as_deref().unwrap_or("unknown");
@@ -224,8 +226,9 @@ fn build_system_prompt(now: SystemTime, ctx: &ActiveContext) -> String {
         .as_ref()
         .and_then(|p| p.name.as_deref())
         .unwrap_or("none");
+    let location = std::env::var("MUMBLE_LOCATION").unwrap_or_else(|_| "unknown".into());
     format!(
-        "{SYSTEM_PROMPT_BASE}\nToday is {date}. Active app: {app}. Project: {project}."
+        "{SYSTEM_PROMPT_BASE}\nToday is {date}. Active app: {app}. Project: {project}. User location: {location}."
     )
 }
 
