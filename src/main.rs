@@ -20,7 +20,7 @@ use crate::adapters::{
     indicator_audio::{AudioCueIndicator, SoundConfig},
     indicator_composite::CompositeIndicator,
     insert_enigo::EnigoTyper,
-    post_noop::NoOpPostProcessor,
+    post_correction::SelfCorrectionPostProcessor,
     transcribe_parakeet::ParakeetTranscriber,
 };
 use crate::orchestrator::Orchestrator;
@@ -67,7 +67,7 @@ fn main() -> Result<()> {
         hotkey: build_hotkey()?,
         audio: Box::new(CpalDefaultMic::new()?),
         transcriber: Box::new(ParakeetTranscriber::load(model_dir)?),
-        post: Box::new(NoOpPostProcessor),
+        post: Box::new(SelfCorrectionPostProcessor),
         context: active_context_provider(),
         inserter: Box::new(EnigoTyper::new()?),
         indicator: build_indicator(recording_state.clone(), sound_config.clone()),

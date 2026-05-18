@@ -3,6 +3,7 @@ pub mod hotkey_fifo;
 pub mod hotkey_global;
 pub mod indicator_audio;
 pub mod indicator_composite;
+pub mod post_correction;
 pub mod post_noop;
 pub mod transcribe_parakeet;
 
