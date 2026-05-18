@@ -1,7 +1,11 @@
 global:
-  scrape_interval: 15s
+  scrape_interval: 5s
+  evaluation_interval: 5s
 
 scrape_configs:
   - job_name: mumble
+    # Single localhost target, no resource concern — tight interval so
+    # dashboards reflect a finished recording within ~5s.
+    scrape_interval: 5s
     static_configs:
       - targets: ["host.containers.internal:9091"]
