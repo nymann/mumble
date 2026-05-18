@@ -1,11 +1,12 @@
 global:
-  scrape_interval: 5s
-  evaluation_interval: 5s
+  # Single localhost target — every cost (CPU, parse, TSDB writes) is
+  # negligible at this scale. Tight intervals close the speak → metric
+  # → panel loop within a second.
+  scrape_interval: 1s
+  evaluation_interval: 1s
 
 scrape_configs:
   - job_name: mumble
-    # Single localhost target, no resource concern — tight interval so
-    # dashboards reflect a finished recording within ~5s.
-    scrape_interval: 5s
+    scrape_interval: 1s
     static_configs:
       - targets: ["host.containers.internal:9091"]
