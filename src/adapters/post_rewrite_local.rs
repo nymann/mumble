@@ -17,7 +17,21 @@ const TOP_P: f32 = 0.8;
 const TOP_K: u32 = 20;
 const PRESENCE_PENALTY: f32 = 1.5;
 
-const SYSTEM_PROMPT: &str = "You rewrite spoken transcripts into polished prompts for an AI coding assistant. Preserve the user's intent and any specific names/paths/identifiers they mentioned. Remove fillers, false starts, and dictation artifacts. Output only the rewritten prompt — no preamble, no markdown formatting, no quotation marks around it.";
+const SYSTEM_PROMPT: &str = "You polish dictated speech into clean written prompts for an AI coding assistant. Keep the speaker's intent, names, paths, and identifiers. Remove fillers and false starts. If the transcript is already clean or trivial, return it unchanged. Output the polished text only, with no preamble or quotes.";
+
+// Few-shot examples anchor the task: without them, Qwen3.5-4B in
+// non-thinking mode tends to echo the system prompt back when the user
+// input is short or vague.
+const FEW_SHOT: &[(&str, &str)] = &[
+    (
+        "uh like, write me a function that, you know, parses JSON",
+        "Write a function that parses JSON.",
+    ),
+    (
+        "so the cat sat on the mat actually I meant the rug",
+        "The cat sat on the rug.",
+    ),
+];
 
 /// LLM-backed post-processor that calls a local `mlx_lm.server`
 /// (OpenAI-compatible chat-completions endpoint) to turn a rambling
@@ -92,6 +106,25 @@ impl PostProcessor for LocalRewriteProcessor {
 }
 
 fn build_request<'a>(model: &'a str, user: &'a str) -> ChatRequest<'a> {
+    let mut messages = Vec::with_capacity(2 + 2 * FEW_SHOT.len());
+    messages.push(ChatMessage {
+        role: "system",
+        content: SYSTEM_PROMPT,
+    });
+    for (q, a) in FEW_SHOT {
+        messages.push(ChatMessage {
+            role: "user",
+            content: q,
+        });
+        messages.push(ChatMessage {
+            role: "assistant",
+            content: a,
+        });
+    }
+    messages.push(ChatMessage {
+        role: "user",
+        content: user,
+    });
     ChatRequest {
         model,
         max_tokens: MAX_TOKENS,
@@ -99,16 +132,7 @@ fn build_request<'a>(model: &'a str, user: &'a str) -> ChatRequest<'a> {
         top_p: TOP_P,
         top_k: TOP_K,
         presence_penalty: PRESENCE_PENALTY,
-        messages: vec![
-            ChatMessage {
-                role: "system",
-                content: SYSTEM_PROMPT,
-            },
-            ChatMessage {
-                role: "user",
-                content: user,
-            },
-        ],
+        messages,
         // Qwen3.5 defaults to thinking mode (chain-of-thought into
         // message.reasoning). Without this flag the model burns the
         // entire max_tokens budget on thinking and message.content
@@ -183,11 +207,21 @@ mod tests {
         assert_eq!(v["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(v["model"], "test-model");
         assert_eq!(v["max_tokens"], MAX_TOKENS);
-        // System prompt + user message in that order.
+        // System prompt, then few-shot pairs, then the real user message.
         assert_eq!(v["messages"][0]["role"], "system");
         assert_eq!(v["messages"][0]["content"], SYSTEM_PROMPT);
-        assert_eq!(v["messages"][1]["role"], "user");
-        assert_eq!(v["messages"][1]["content"], "hello world");
+        let last = 1 + 2 * FEW_SHOT.len();
+        assert_eq!(v["messages"][last]["role"], "user");
+        assert_eq!(v["messages"][last]["content"], "hello world");
+        // Verify the few-shot pairs alternate user/assistant.
+        for (i, (q, a)) in FEW_SHOT.iter().enumerate() {
+            let user_idx = 1 + 2 * i;
+            let asst_idx = user_idx + 1;
+            assert_eq!(v["messages"][user_idx]["role"], "user");
+            assert_eq!(v["messages"][user_idx]["content"], *q);
+            assert_eq!(v["messages"][asst_idx]["role"], "assistant");
+            assert_eq!(v["messages"][asst_idx]["content"], *a);
+        }
     }
 
     #[test]
