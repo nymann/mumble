@@ -172,8 +172,11 @@ fn build_tool_registry() -> Arc<crate::tools::ToolRegistry> {
     ];
     #[cfg(target_os = "macos")]
     {
-        use crate::tools::clipboard;
+        use crate::tools::{calendar_today, clipboard, mdfind, open_url};
         tools.push(Box::new(clipboard::GetClipboard::new()));
+        tools.push(Box::new(open_url::OpenUrl::new()));
+        tools.push(Box::new(mdfind::MdFind::new()));
+        tools.push(Box::new(calendar_today::CalendarToday::new()));
     }
     Arc::new(ToolRegistry::new(tools))
 }

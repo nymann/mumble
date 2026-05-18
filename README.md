@@ -169,6 +169,9 @@ which point assist fails like any other error).
 | `web_fetch(url)` | Fetch an http/https URL; bodies > 64 KB are rejected, output is HTML-stripped and truncated to 4 KB. |
 | `read_file(path)` | Read a UTF-8 file, up to 256 KB. Sandboxed to `$HOME`, `$TMPDIR`, and the focused project root — paths outside those roots are rejected. |
 | `get_clipboard()` | Read the system clipboard (macOS only, via `pbpaste`). |
+| `open_url(url)` | Open an http/https URL in the default browser (macOS only, via `/usr/bin/open`). Other schemes (`file://`, custom handlers) are rejected. |
+| `mdfind(query, limit?)` | Spotlight search; returns up to `limit` (default 20, max 100) paths under `$HOME` (macOS only). |
+| `calendar_today()` | List today's Calendar.app events via AppleScript (macOS only). First invocation prompts for Calendar access (TCC) on the `mumble` binary — accept it and subsequent calls are silent. |
 
 Adding a new tool: implement the `Tool` trait in
 `src/tools/<name>.rs` and register it in `build_tool_registry` in

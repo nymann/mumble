@@ -17,7 +17,13 @@ pub mod weather;
 pub mod web_fetch;
 
 #[cfg(target_os = "macos")]
+pub mod calendar_today;
+#[cfg(target_os = "macos")]
 pub mod clipboard;
+#[cfg(target_os = "macos")]
+pub mod mdfind;
+#[cfg(target_os = "macos")]
+pub mod open_url;
 
 pub trait Tool: Send + Sync {
     /// Name the model uses when calling this tool. Must match
