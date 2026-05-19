@@ -72,7 +72,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(workflow_step_runs_total[1h]))",
+          "expr": "sum(increase(workflow_step_runs_total{workflow=~\"$workflow\"}[1h]))",
           "legendFormat": "steps",
           "refId": "A"
         }
@@ -131,7 +131,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(workflow_step_last_duration_seconds)",
+          "expr": "max(workflow_step_last_duration_seconds{workflow=~\"$workflow\"})",
           "legendFormat": "slowest",
           "refId": "A"
         }
@@ -194,7 +194,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(workflow_active)",
+          "expr": "sum(workflow_active{workflow=~\"$workflow\"})",
           "legendFormat": "active",
           "refId": "A"
         }
@@ -257,7 +257,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(workflow_runs_total{ok=\"false\"}[1h]))",
+          "expr": "sum(increase(workflow_runs_total{workflow=~\"$workflow\",ok=\"false\"}[1h]))",
           "legendFormat": "failed",
           "refId": "A"
         }
@@ -346,7 +346,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "workflow_step_last_duration_seconds",
+          "expr": "workflow_step_last_duration_seconds{workflow=~\"$workflow\"}",
           "legendFormat": "{{workflow}} / {{step_id}}",
           "refId": "A"
         }
@@ -410,7 +410,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "topk(15, workflow_step_last_duration_seconds)",
+          "expr": "topk(15, workflow_step_last_duration_seconds{workflow=~\"$workflow\"})",
           "format": "table",
           "instant": true,
           "legendFormat": "{{workflow}} / {{step_id}}",
@@ -500,7 +500,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (workflow) (increase(workflow_runs_total[10m]))",
+          "expr": "sum by (workflow) (increase(workflow_runs_total{workflow=~\"$workflow\"}[10m]))",
           "legendFormat": "{{workflow}}",
           "refId": "A"
         }
@@ -516,7 +516,36 @@
     "workflow"
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(workflow_active, workflow)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Workflow",
+        "multi": true,
+        "name": "workflow",
+        "options": [],
+        "query": {
+          "query": "label_values(workflow_active, workflow)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
   },
   "time": {
     "from": "now-1h",
